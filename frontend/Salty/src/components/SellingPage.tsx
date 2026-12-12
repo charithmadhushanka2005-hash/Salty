@@ -1,0 +1,629 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+import BillReceipt from './BillReceipt'
+import type { Bill, StockItem, Worker } from '../types'
+import * as api from '../api'
+
+interface SellingPageProps {
+  stock: StockItem[]
+  workers: Worker[]
+  bills: Bill[]
+  onRefresh: () => Promise<void>
+}
+
+interface DraftRow {
+  id: string
+  itemCode: string
+  quantity: string
+  sellingPrice: string
+  workerId: string
+}
+
+type RowErrors = Partial<Record<'itemCode' | 'quantity' | 'sellingPrice' | 'workerId', string>>
+
+interface HistoryDay {
+  key: string
+  label: string
+  bills: Bill[]
+}
+
+function createRow(workerId: string): DraftRow {
+  return {
+    id: `${Date.now()}-${Math.random()}`,
+    itemCode: '',
+    quantity: '',
+    sellingPrice: '',
+    workerId,
+  }
+}
+
+function formatMoney(value: number) {
+  return new Intl.NumberFormat('en-LK', {
+    style: 'currency',
+    currency: 'LKR',
+    maximumFractionDigits: 2,
+  }).format(value)
+}
+
+function localDateKey(date: Date) {
+  const year = date.getFullYear()
+  const month = String(date.getMonth() + 1).padStart(2, '0')
+  const day = String(date.getDate()).padStart(2, '0')
+  return `${year}-${month}-${day}`
+}
+
+function formatBillTime(value: string) {
+  return new Date(value).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+}
+
+function createHistoryDays(today: Date, bills: Bill[]): HistoryDay[] {
+  const days: HistoryDay[] = Array.from({ length: 10 }, (_, offset) => {
+    const date = new Date(today.getFullYear(), today.getMonth(), today.getDate() - offset)
+    const shortDate = date.toLocaleDateString('en-LK', { month: 'short', day: 'numeric' })
+    const label = offset === 0
+      ? `Today (${shortDate})`
+      : offset === 1
+        ? `Yesterday (${shortDate})`
+        : date.toLocaleDateString('en-LK', { weekday: 'short', month: 'short', day: 'numeric' })
+    return { key: localDateKey(date), label, bills: [] }
+  })
+  const daysByKey = new Map(days.map((day) => [day.key, day]))
+
+  for (const bill of bills) {
+    const date = new Date(bill.createdAt)
+    if (!Number.isFinite(date.getTime())) continue
+    daysByKey.get(localDateKey(date))?.bills.push(bill)
+  }
+
+  for (const day of days) {
+    day.bills.sort((first, second) =>
+      new Date(second.createdAt).getTime() - new Date(first.createdAt).getTime(),
+    )
+  }
+  return days
+}
+
+function csvCell(value: string | number) {
+  let text = String(value)
+  if (/^[\t\r ]*[=+\-@]/.test(text)) text = `'${text}`
+  return `"${text.replace(/"/g, '""')}"`
+}
+
+function downloadSalesReport(date: string, bills: Bill[]) {
+  const generatedAt = new Date()
+  const snapshot = bills
+    .filter((bill) => {
+      const createdAt = new Date(bill.createdAt)
+      return Number.isFinite(createdAt.getTime()) &&
+        localDateKey(createdAt) === date &&
+        createdAt.getTime() <= generatedAt.getTime()
+    })
+    .sort((first, second) =>
+      new Date(first.createdAt).getTime() - new Date(second.createdAt).getTime(),
+    )
+  const garmentCount = snapshot.reduce(
+    (total, bill) => total + bill.items.reduce((billTotal, item) => billTotal + item.quantity, 0),
+    0,
+  )
+  const salesIncome = snapshot.reduce((total, bill) => total + bill.grandTotal, 0)
+  const reportRows: Array<Array<string | number>> = [
+    ['Report Date', date],
+    ['Generated / Sales Up To', generatedAt.toLocaleString('en-LK', {
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: true,
+    })],
+    ['Total Bills Issued', snapshot.length],
+    ['Total Garments Sold', garmentCount],
+    ['Total Sales Income (Rs.)', salesIncome.toFixed(2)],
+    [],
+    [
+      'Bill No',
+      'Time',
+      'Customer',
+      'Item Code',
+      'Item Name',
+      'Qty',
+      'Selling Price',
+      'Line Total',
+      'Sold By Worker',
+      'Bill Grand Total',
+    ],
+  ]
+
+  for (const bill of snapshot) {
+    for (const item of bill.items) {
+      reportRows.push([
+        bill.billNumber,
+        formatBillTime(bill.createdAt),
+        bill.customerName || 'Walk-in Customer',
+        item.code,
+        item.name,
+        item.quantity,
+        item.sellingPrice.toFixed(2),
+        item.rowTotal.toFixed(2),
+        item.workerName,
+        bill.grandTotal.toFixed(2),
+      ])
+    }
+  }
+  reportRows.push(['TOTALS', '', '', '', '', garmentCount, '', salesIncome.toFixed(2), '', salesIncome.toFixed(2)])
+
+  const csv = `\uFEFF${reportRows.map((row) => row.map(csvCell).join(',')).join('\r\n')}`
+  const blobUrl = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }))
+  const link = document.createElement('a')
+  const timeSuffix = `${String(generatedAt.getHours()).padStart(2, '0')}-${String(generatedAt.getMinutes()).padStart(2, '0')}`
+  link.href = blobUrl
+  link.download = date === localDateKey(generatedAt)
+    ? `sales-history-${date}-up-to-${timeSuffix}.csv`
+    : `sales-history-${date}-full-day.csv`
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
+  window.setTimeout(() => URL.revokeObjectURL(blobUrl), 1000)
+}
+
+export default function SellingPage({ stock, workers, bills, onRefresh }: SellingPageProps) {
+  const initialWorker = workers[0]?.id ?? ''
+  const [defaultWorkerState, setDefaultWorkerId] = useState(initialWorker)
+  const defaultWorkerId = workers.some((worker) => worker.id === defaultWorkerState)
+    ? defaultWorkerState
+    : initialWorker
+  const [customerName, setCustomerName] = useState('')
+  const [rows, setRows] = useState<DraftRow[]>([createRow(initialWorker)])
+  const [errors, setErrors] = useState<Record<string, RowErrors>>({})
+  const [receipt, setReceipt] = useState<Bill | null>(null)
+  const [receiptTitle, setReceiptTitle] = useState('Bill generated')
+  const [receiptDescription, setReceiptDescription] = useState('Your sale has been saved and stock updated.')
+  const [submitError, setSubmitError] = useState('')
+  const [savingBill, setSavingBill] = useState(false)
+  const [currentTime, setCurrentTime] = useState(() => new Date())
+  const [selectedDate, setSelectedDate] = useState(() => localDateKey(new Date()))
+  const previousToday = useRef<string | null>(null)
+  const todayKey = localDateKey(currentTime)
+
+  const stockByCode = useMemo(
+    () => new Map(stock.map((item) => [item.code.toLowerCase(), item])),
+    [stock],
+  )
+  const historyDays = useMemo(
+    () => createHistoryDays(currentTime, bills),
+    [bills, currentTime],
+  )
+  const selectedHistoryDay = historyDays.find((day) => day.key === selectedDate) ?? historyDays[0]
+  const selectedDayBills = selectedHistoryDay.bills
+  const selectedDayGarments = selectedDayBills.reduce(
+    (total, bill) => total + bill.items.reduce((billTotal, item) => billTotal + item.quantity, 0),
+    0,
+  )
+
+  useEffect(() => {
+    const refreshCurrentTime = () => setCurrentTime(new Date())
+    const interval = window.setInterval(refreshCurrentTime, 60_000)
+    window.addEventListener('focus', refreshCurrentTime)
+    return () => {
+      window.clearInterval(interval)
+      window.removeEventListener('focus', refreshCurrentTime)
+    }
+  }, [])
+
+  useEffect(() => {
+    const previousDate = previousToday.current
+    previousToday.current = todayKey
+    if (previousDate && previousDate !== todayKey) {
+      setSelectedDate((current) => current === previousDate ? todayKey : current)
+    }
+    if (!historyDays.some((day) => day.key === selectedDate)) {
+      setSelectedDate(todayKey)
+    }
+  }, [historyDays, selectedDate, todayKey])
+
+  const grandTotal = rows.reduce((total, row) => {
+    const quantity = Number(row.quantity)
+    const price = Number(row.sellingPrice)
+    return total + (Number.isFinite(quantity) && Number.isFinite(price) ? quantity * price : 0)
+  }, 0)
+
+  function getStockItem(code: string) {
+    return stockByCode.get(code.trim().toLowerCase())
+  }
+
+  function updateRow(rowId: string, field: keyof Omit<DraftRow, 'id'>, value: string) {
+    setRows((current) => current.map((row) => row.id === rowId ? { ...row, [field]: value } : row))
+    setErrors((current) => {
+      if (!current[rowId]) return current
+      const { [field]: _removed, ...remaining } = current[rowId]
+      return { ...current, [rowId]: remaining }
+    })
+  }
+
+  function changeDefaultWorker(workerId: string) {
+    const selectedWorkerId = workerId || workers[0]?.id || ''
+    setDefaultWorkerId(selectedWorkerId)
+    setRows((current) => current.map((row) => ({ ...row, workerId: selectedWorkerId })))
+    setErrors({})
+  }
+
+  async function generateBill(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const nextErrors: Record<string, RowErrors> = {}
+    const resolved = rows.map((row) => {
+      const workerId = workers.some((worker) => worker.id === row.workerId)
+        ? row.workerId
+        : defaultWorkerId
+      return {
+        row: { ...row, workerId },
+        item: getStockItem(row.itemCode),
+        quantity: Number(row.quantity),
+        price: Number(row.sellingPrice),
+      }
+    })
+    const requestedByItem = new Map<string, number>()
+
+    for (const entry of resolved) {
+      const rowErrors: RowErrors = {}
+      if (!entry.item) {
+        rowErrors.itemCode = 'Choose a valid item code.'
+      } else {
+        requestedByItem.set(
+          entry.item.id,
+          (requestedByItem.get(entry.item.id) ?? 0) +
+            (Number.isInteger(entry.quantity) && entry.quantity > 0 ? entry.quantity : 0),
+        )
+      }
+      if (!Number.isInteger(entry.quantity) || entry.quantity <= 0) {
+        rowErrors.quantity = 'Enter a whole quantity above 0.'
+      }
+      if (!Number.isFinite(entry.price) || entry.price <= 0) {
+        rowErrors.sellingPrice = 'Enter a selling price above 0.'
+      }
+      if (!workers.some((worker) => worker.id === entry.row.workerId)) {
+        rowErrors.workerId = 'Select a worker.'
+      }
+      nextErrors[entry.row.id] = rowErrors
+    }
+
+    for (const entry of resolved) {
+      if (entry.item && requestedByItem.get(entry.item.id)! > entry.item.quantity) {
+        nextErrors[entry.row.id].quantity =
+          `Combined quantity exceeds available stock (${entry.item.quantity}).`
+      }
+    }
+
+    setErrors(nextErrors)
+    if (Object.values(nextErrors).some((rowErrors) => Object.keys(rowErrors).length > 0)) return
+
+    setSavingBill(true)
+    try {
+      const bill = await api.createBill(customerName.trim(), resolved.map(({ row, item, quantity, price }) => ({
+        item_code: item!.code,
+        quantity,
+        selling_price: price,
+        worker_id: row.workerId,
+      })))
+      setReceipt(bill)
+      setReceiptTitle('Bill generated')
+      setReceiptDescription('Your sale has been saved and stock updated.')
+      setCustomerName('')
+      setRows([createRow(defaultWorkerId)])
+      setErrors({})
+      setSubmitError('')
+      try {
+        await onRefresh()
+      } catch (error) {
+        setReceiptDescription(`Bill saved, but the stock list could not be refreshed: ${error instanceof Error ? error.message : 'unknown error'}`)
+      }
+    } catch (error) {
+      setSubmitError(error instanceof Error ? error.message : 'Could not save this sale.')
+    } finally {
+      setSavingBill(false)
+    }
+  }
+
+  return (
+    <div className="page-content selling-page">
+      <div className="page-heading">
+        <div>
+          <p className="eyebrow">POINT OF SALE</p>
+          <h1>New sale</h1>
+          <p className="heading-subtitle">A quick checkout for every customer.</p>
+        </div>
+        <div className="sale-status"><span /> Ready to sell</div>
+      </div>
+
+      {workers.length === 0 && (
+        <p className="form-error" role="status">
+          No active workers are available. Add a worker in Workers Information before generating a bill.
+        </p>
+      )}
+
+      <form className="sale-layout" onSubmit={generateBill} noValidate>
+        {submitError && <p className="form-error sale-submit-error" role="alert">{submitError}</p>}
+        <div className="sale-main">
+          <section className="panel sale-details">
+            <div className="section-title">
+              <div className="section-icon icon-purple">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V8l8-5 8 5v12M8 20v-7h8v7M4 8l8 5 8-5" /></svg>
+              </div>
+              <div><h2>Sale details</h2><p>Customer and salesperson information</p></div>
+            </div>
+            <div className="sale-meta-grid">
+              <label>
+                Customer name <span className="optional-label">OPTIONAL</span>
+                <input
+                  value={customerName}
+                  onChange={(event) => setCustomerName(event.target.value)}
+                  placeholder="Walk-in customer"
+                />
+              </label>
+              <label>
+                Default salesperson
+                <select value={defaultWorkerId} onChange={(event) => changeDefaultWorker(event.target.value)} required>
+                  <option value="">Select a worker</option>
+                  {workers.map((worker) => <option key={worker.id} value={worker.id}>{worker.name}</option>)}
+                </select>
+              </label>
+            </div>
+          </section>
+
+          <section className="panel sale-items-panel">
+            <div className="sale-items-heading">
+              <div className="section-title">
+                <div className="section-icon icon-orange">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h12l3 5-3 2-2-2v13H8V8L6 10 3 8zM9 3c0 2 1.3 3.5 3 3.5S15 5 15 3" /></svg>
+                </div>
+                <div><h2>Items in this sale</h2><p>Add products by typing their item code</p></div>
+              </div>
+              <span className="line-count">{rows.length} {rows.length === 1 ? 'line' : 'lines'}</span>
+            </div>
+            <div className="table-scroll">
+              <table className="data-table sale-table">
+                <thead>
+                  <tr>
+                    <th>ITEM CODE</th>
+                    <th>ITEM</th>
+                    <th>QTY <span className="th-unit">(AVAILABLE)</span></th>
+                    <th>SELLING PRICE</th>
+                    <th>SOLD BY</th>
+                    <th className="align-right">TOTAL</th>
+                    <th aria-label="Actions" />
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.map((row) => {
+                    const item = getStockItem(row.itemCode)
+                    const quantity = Number(row.quantity)
+                    const price = Number(row.sellingPrice)
+                    const rowTotal = Number.isFinite(quantity * price) ? quantity * price : 0
+                    const rowErrors = errors[row.id] ?? {}
+                    return (
+                      <tr key={row.id}>
+                        <td>
+                          <input
+                            className={`table-input code-input ${rowErrors.itemCode ? 'input-error' : ''}`}
+                            list="stock-item-codes"
+                            value={row.itemCode}
+                            onChange={(event) => updateRow(row.id, 'itemCode', event.target.value)}
+                            placeholder="e.g. sh001"
+                            aria-label="Item code"
+                            autoComplete="off"
+                          />
+                          {rowErrors.itemCode && <small className="field-error">{rowErrors.itemCode}</small>}
+                        </td>
+                        <td>
+                          {item ? (
+                            <div className="sale-item-name">
+                              <strong>{item.name}</strong>
+                              <span>{item.category}</span>
+                            </div>
+                          ) : <span className="muted-cell">Enter a code</span>}
+                        </td>
+                        <td>
+                          <div className="quantity-cell">
+                            <input
+                              className={`table-input quantity-input ${rowErrors.quantity ? 'input-error' : ''}`}
+                              type="number"
+                              min="1"
+                              step="1"
+                              value={row.quantity}
+                              onChange={(event) => updateRow(row.id, 'quantity', event.target.value)}
+                              aria-label="Quantity"
+                            />
+                            <span className="available-stock">{item ? `${item.quantity} available` : '—'}</span>
+                          </div>
+                          {rowErrors.quantity && <small className="field-error">{rowErrors.quantity}</small>}
+                        </td>
+                        <td>
+                          <div className="price-input-wrap">
+                            <span>Rs</span>
+                            <input
+                              className={`table-input price-input ${rowErrors.sellingPrice ? 'input-error' : ''}`}
+                              type="number"
+                              min="0.01"
+                              step="0.01"
+                              value={row.sellingPrice}
+                              onChange={(event) => updateRow(row.id, 'sellingPrice', event.target.value)}
+                              placeholder="0.00"
+                              aria-label="Selling price"
+                            />
+                          </div>
+                          {rowErrors.sellingPrice && <small className="field-error">{rowErrors.sellingPrice}</small>}
+                        </td>
+                        <td>
+                          <select
+                            className={`table-select worker-select ${rowErrors.workerId ? 'input-error' : ''}`}
+                            value={workers.some((worker) => worker.id === row.workerId) ? row.workerId : defaultWorkerId}
+                            onChange={(event) => updateRow(row.id, 'workerId', event.target.value)}
+                            aria-label="Worker who sold this item"
+                          >
+                            <option value="">Select</option>
+                            {workers.map((worker) => <option key={worker.id} value={worker.id}>{worker.name}</option>)}
+                          </select>
+                          {rowErrors.workerId && <small className="field-error">{rowErrors.workerId}</small>}
+                        </td>
+                        <td className="row-total">{formatMoney(rowTotal)}</td>
+                        <td>
+                          <button
+                            type="button"
+                            className="icon-button remove-line-button"
+                            aria-label="Remove item row"
+                            disabled={rows.length === 1}
+                            onClick={() => {
+                              setRows((current) => current.filter((entry) => entry.id !== row.id))
+                              setErrors((current) => {
+                                const { [row.id]: _removed, ...remaining } = current
+                                return remaining
+                              })
+                            }}
+                          >
+                            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14" /></svg>
+                          </button>
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
+            <datalist id="stock-item-codes">
+              {stock.map((item) => (
+                <option key={item.id} value={item.code}>{item.name} — {item.quantity} available</option>
+              ))}
+            </datalist>
+            <button type="button" className="button button-add-line" onClick={() => setRows((current) => [...current, createRow(defaultWorkerId)])}>
+              <span>+</span> Add next item
+            </button>
+          </section>
+        </div>
+
+        <aside className="panel checkout-panel">
+          <div className="checkout-icon">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6m-6 4h6m-6 4h3" /></svg>
+          </div>
+          <p className="eyebrow">BILL SUMMARY</p>
+          <h2>Ready to checkout?</h2>
+          <p className="checkout-copy">Review the total before generating a customer bill.</p>
+          <div className="checkout-separator" />
+          <div className="summary-row"><span>Items</span><strong>{rows.reduce((sum, row) => sum + (Number.isInteger(Number(row.quantity)) ? Number(row.quantity) : 0), 0)} units</strong></div>
+          <div className="summary-row total-summary"><span>Grand total</span><strong>{formatMoney(grandTotal)}</strong></div>
+          <button type="submit" className="button button-primary generate-button" disabled={workers.length === 0 || stock.length === 0 || savingBill}>
+            {savingBill ? 'Saving bill...' : 'Generate bill'} <span>→</span>
+          </button>
+          <div className="secure-note">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3m-4 4v3" /></svg>
+            Stock is deducted automatically
+          </div>
+        </aside>
+      </form>
+
+      <section className="panel sales-history-panel" aria-labelledby="sales-history-title">
+        <div className="sales-history-header">
+          <div>
+            <p className="eyebrow">RECENT CHECKOUTS</p>
+            <h2 id="sales-history-title">Daily Sales History <span>(Last 10 Days)</span></h2>
+            <p>Review and reprint bills, or download sales recorded up to this moment.</p>
+          </div>
+          <button
+            type="button"
+            className="button button-primary sales-history-download"
+            onClick={() => downloadSalesReport(selectedHistoryDay.key, selectedDayBills)}
+          >
+            Download Sales Report
+          </button>
+        </div>
+
+        <div className="history-date-selector" role="tablist" aria-label="Sales history date">
+          {historyDays.map((day) => (
+            <button
+              key={day.key}
+              type="button"
+              role="tab"
+              aria-selected={selectedDate === day.key}
+              className={`history-date-tab ${selectedDate === day.key ? 'active' : ''}`}
+              onClick={() => setSelectedDate(day.key)}
+            >
+              <span>{day.label}</span>
+              <small>{day.bills.length} {day.bills.length === 1 ? 'bill' : 'bills'}</small>
+            </button>
+          ))}
+        </div>
+
+        <div className="sales-history-summary">
+          <span>{selectedHistoryDay.label}</span>
+          <span>{selectedDayBills.length} {selectedDayBills.length === 1 ? 'bill' : 'bills'} · {selectedDayGarments} garments sold</span>
+        </div>
+
+        <div className="table-scroll">
+          <table className="data-table sales-history-table">
+            <thead>
+              <tr>
+                <th>BILL NO.</th>
+                <th>TIME</th>
+                <th>CUSTOMER</th>
+                <th>ITEMS &amp; WORKER</th>
+                <th className="align-right">BILL TOTAL</th>
+                <th>ACTION</th>
+              </tr>
+            </thead>
+            <tbody>
+              {selectedDayBills.map((bill) => (
+                <tr key={bill.billNumber}>
+                  <td><span className="history-bill-number">{bill.billNumber}</span></td>
+                  <td className="history-time">{formatBillTime(bill.createdAt)}</td>
+                  <td className="history-customer">{bill.customerName || 'Walk-in Customer'}</td>
+                  <td>
+                    <div className="history-items">
+                      {bill.items.map((item, index) => (
+                        <div className="history-item-row" key={`${bill.billNumber}-${item.code}-${index}`}>
+                          <span className="history-item-code">{item.code}</span>
+                          <span className="history-item-details">
+                            <strong>{item.name} × {item.quantity}</strong>
+                            <small>{formatMoney(item.sellingPrice)} each · Sold by {item.workerName}</small>
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </td>
+                  <td className="history-bill-total">{formatMoney(bill.grandTotal)}</td>
+                  <td>
+                    <button
+                      type="button"
+                      className="button button-history-receipt"
+                      aria-label={`View or reprint ${bill.billNumber}`}
+                      onClick={() => {
+                        setReceipt(bill)
+                        setReceiptTitle('Bill receipt')
+                        setReceiptDescription('Review or print this completed customer bill.')
+                      }}
+                    >
+                      View / Reprint
+                    </button>
+                  </td>
+                </tr>
+              ))}
+              {selectedDayBills.length === 0 && (
+                <tr>
+                  <td className="history-empty" colSpan={6}>No sales recorded for this day.</td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      {receipt && (
+        <BillReceipt
+          bill={receipt}
+          title={receiptTitle}
+          description={receiptDescription}
+          onClose={() => {
+            setReceipt(null)
+          }}
+        />
+      )}
+    </div>
+  )
+}

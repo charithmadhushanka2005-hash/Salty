@@ -1,0 +1,698 @@
+import { useMemo, useState } from 'react'
+import BillReceipt from './BillReceipt'
+import { CATEGORIES, type Bill, type Category, type Worker } from '../types'
+
+type Perspective = 'daily' | 'monthly' | 'yearly'
+
+interface DashboardPageProps {
+  bills: Bill[]
+  workers: Worker[]
+  onLoadSampleHistory: () => Promise<number>
+}
+
+interface Totals {
+  quantity: number
+  income: number
+  profit: number
+}
+
+interface ProductTotals extends Totals {
+  code: string
+  name: string
+  category: Category
+}
+
+interface CategoryTotals extends Totals {
+  category: Category
+}
+
+interface WorkerAnalyticsEntry {
+  id?: string
+  name: string
+}
+
+interface ChartPoint {
+  label: string
+  income: number
+  profit: number
+}
+
+interface DateRange {
+  start: Date
+  end: Date
+}
+
+const EMPTY_TOTALS: Totals = { quantity: 0, income: 0, profit: 0 }
+
+function localDateKey(date: Date) {
+  const year = date.getFullYear()
+  const month = String(date.getMonth() + 1).padStart(2, '0')
+  const day = String(date.getDate()).padStart(2, '0')
+  return `${year}-${month}-${day}`
+}
+
+function localMonthKey(date: Date) {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`
+}
+
+function validDateKey(value: string) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
+  const [year, month, day] = value.split('-').map(Number)
+  const date = new Date(year, month - 1, day)
+  return date.getFullYear() === year && date.getMonth() === month - 1 && date.getDate() === day
+}
+
+function validMonthKey(value: string) {
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(value)) return false
+  const year = Number(value.slice(0, 4))
+  return year >= 2000 && year <= 2100
+}
+
+function validYear(value: string) {
+  const year = Number(value)
+  return Number.isInteger(year) && year >= 2000 && year <= 2100
+}
+
+function formatMoney(value: number) {
+  return new Intl.NumberFormat('en-LK', {
+    style: 'currency',
+    currency: 'LKR',
+    maximumFractionDigits: 2,
+  }).format(value)
+}
+
+function shortMoney(value: number) {
+  if (value < 1) return 'Rs 0'
+  if (value >= 1_000_000) return `Rs ${(value / 1_000_000).toFixed(1)}m`
+  if (value >= 10_000) return `Rs ${(value / 1_000).toFixed(0)}k`
+  if (value >= 1_000) return `Rs ${(value / 1_000).toFixed(1)}k`
+  return `Rs ${Math.round(value)}`
+}
+
+function getRange(
+  perspective: Perspective,
+  selectedDate: string,
+  selectedMonth: string,
+  selectedYear: string,
+): DateRange {
+  if (perspective === 'daily') {
+    const [year, month, day] = selectedDate.split('-').map(Number)
+    const start = new Date(year, month - 1, day)
+    return { start, end: new Date(year, month - 1, day + 1) }
+  }
+  if (perspective === 'monthly') {
+    const [year, month] = selectedMonth.split('-').map(Number)
+    const start = new Date(year, month - 1, 1)
+    return { start, end: new Date(year, month, 1) }
+  }
+  const year = Number(selectedYear)
+  return { start: new Date(year, 0, 1), end: new Date(year + 1, 0, 1) }
+}
+
+function billsInRange(bills: Bill[], range: DateRange) {
+  return bills.filter((bill) => {
+    const timestamp = new Date(bill.createdAt).getTime()
+    return Number.isFinite(timestamp) && timestamp >= range.start.getTime() && timestamp < range.end.getTime()
+  })
+}
+
+function emptyTotals(): Totals {
+  return { ...EMPTY_TOTALS }
+}
+
+function totalsForBills(bills: Bill[]): Totals {
+  return bills.reduce((totals, bill) => {
+    for (const item of bill.items) {
+      totals.quantity += item.quantity
+      totals.income += item.sellingPrice * item.quantity
+      totals.profit += (item.sellingPrice - item.buyingPrice) * item.quantity
+    }
+    return totals
+  }, emptyTotals())
+}
+
+function productTotalsForBills(bills: Bill[]) {
+  const products = new Map<string, ProductTotals>()
+  for (const bill of bills) {
+    for (const item of bill.items) {
+      const current = products.get(item.code) ?? {
+        code: item.code,
+        name: item.name,
+        category: item.category ?? 'Others',
+        quantity: 0,
+        income: 0,
+        profit: 0,
+      }
+      current.quantity += item.quantity
+      current.income += item.sellingPrice * item.quantity
+      current.profit += (item.sellingPrice - item.buyingPrice) * item.quantity
+      products.set(item.code, current)
+    }
+  }
+  return products
+}
+
+function categoryTotalsForBills(bills: Bill[]) {
+  const categories = new Map<Category, CategoryTotals>(
+    CATEGORIES.map((category) => [category, { category, quantity: 0, income: 0, profit: 0 }]),
+  )
+  for (const bill of bills) {
+    for (const item of bill.items) {
+      const category = item.category ?? 'Others'
+      const current = categories.get(category) ?? {
+        category,
+        quantity: 0,
+        income: 0,
+        profit: 0,
+      }
+      current.quantity += item.quantity
+      current.income += item.sellingPrice * item.quantity
+      current.profit += (item.sellingPrice - item.buyingPrice) * item.quantity
+      categories.set(category, current)
+    }
+  }
+  return [...categories.values()]
+}
+
+function formatHour(hour: number) {
+  const suffix = hour < 12 ? 'a' : 'p'
+  const displayedHour = hour % 12 || 12
+  return `${displayedHour}${suffix}`
+}
+
+function makeChartPoints(
+  bills: Bill[],
+  perspective: Perspective,
+  selectedMonth: string,
+  selectedYear: string,
+): ChartPoint[] {
+  if (perspective === 'daily') {
+    const hours = Array.from({ length: 24 }, (_, hour) => ({
+      label: formatHour(hour),
+      income: 0,
+      profit: 0,
+    }))
+    for (const bill of bills) {
+      const hour = new Date(bill.createdAt).getHours()
+      for (const item of bill.items) {
+        hours[hour].income += item.sellingPrice * item.quantity
+        hours[hour].profit += (item.sellingPrice - item.buyingPrice) * item.quantity
+      }
+    }
+    return hours
+  }
+
+  if (perspective === 'monthly') {
+    const [year, month] = selectedMonth.split('-').map(Number)
+    const daysInMonth = new Date(year, month, 0).getDate()
+    const days = Array.from({ length: daysInMonth }, (_, index) => ({
+      label: String(index + 1),
+      income: 0,
+      profit: 0,
+    }))
+    for (const bill of bills) {
+      const day = new Date(bill.createdAt).getDate() - 1
+      for (const item of bill.items) {
+        days[day].income += item.sellingPrice * item.quantity
+        days[day].profit += (item.sellingPrice - item.buyingPrice) * item.quantity
+      }
+    }
+    return days
+  }
+
+  const [year] = selectedYear.split('-').map(Number)
+  const months = Array.from({ length: 12 }, (_, month) => ({
+    label: new Date(year, month, 1).toLocaleString(undefined, { month: 'short' }),
+    income: 0,
+    profit: 0,
+  }))
+  for (const bill of bills) {
+    const month = new Date(bill.createdAt).getMonth()
+    for (const item of bill.items) {
+      months[month].income += item.sellingPrice * item.quantity
+      months[month].profit += (item.sellingPrice - item.buyingPrice) * item.quantity
+    }
+  }
+  return months
+}
+
+function TrendBadge({ current, previous, newLabel = 'New Rising Item' }: { current: number; previous: number; newLabel?: string }) {
+  if (previous <= 0) return <span className="trend-badge trend-new">{newLabel}</span>
+  const growth = ((current - previous) / previous) * 100
+  return <span className="trend-badge">+{growth.toFixed(1)}%</span>
+}
+
+function SalesChart({ points, perspective }: { points: ChartPoint[]; perspective: Perspective }) {
+  const left = 44
+  const right = 12
+  const baseline = 245
+  const width = 960
+  const maxAmount = Math.max(1, ...points.flatMap((point) => [point.income, Math.abs(point.profit)]))
+  const slot = (width - left - right) / points.length
+  const barWidth = Math.min(13, slot * (perspective === 'monthly' ? 0.29 : 0.31))
+  const gap = Math.min(4, slot * 0.08)
+  const valueHeight = 178
+  const tickIndexes = new Set(
+    perspective === 'daily'
+      ? [0, 3, 6, 9, 12, 15, 18, 21, 23]
+      : perspective === 'monthly'
+        ? points.map((_, index) => index)
+        : points.map((_, index) => index),
+  )
+
+  return (
+    <div className="chart-scroll">
+      <svg className="sales-chart" viewBox="0 0 960 300" role="img" aria-label="Sales income and profit chart">
+        {[0, 1, 2, 3].map((line) => {
+          const y = 31 + line * 53
+          return <line key={line} className="chart-gridline" x1={left} x2={width - right} y1={y} y2={y} />
+        })}
+        <line className="chart-axis" x1={left} x2={width - right} y1={baseline} y2={baseline} />
+        {points.map((point, index) => {
+          const groupWidth = barWidth * 2 + gap
+          const x = left + index * slot + (slot - groupWidth) / 2
+          const incomeHeight = (point.income / maxAmount) * valueHeight
+          const profitHeight = point.profit >= 0
+            ? (point.profit / maxAmount) * valueHeight
+            : Math.min(22, (Math.abs(point.profit) / maxAmount) * 22)
+          const profitY = point.profit >= 0 ? baseline - profitHeight : baseline
+          const showLabel = tickIndexes.has(index)
+          return (
+            <g key={`${point.label}-${index}`}>
+              <title>{`${point.label}: income ${formatMoney(point.income)}, profit ${formatMoney(point.profit)}`}</title>
+              <rect className="chart-income-bar" x={x} y={baseline - incomeHeight} width={barWidth} height={Math.max(0, incomeHeight)} rx="2" />
+              <rect
+                className={point.profit < 0 ? 'chart-profit-bar chart-loss-bar' : 'chart-profit-bar'}
+                x={x + barWidth + gap}
+                y={profitY}
+                width={barWidth}
+                height={Math.max(0, profitHeight)}
+                rx="2"
+              />
+              {showLabel && <text className="chart-label" x={x + groupWidth / 2} y="265" textAnchor="middle">{point.label}</text>}
+            </g>
+          )
+        })}
+        <text className="chart-y-label" x="4" y="35">{shortMoney(maxAmount)}</text>
+        <text className="chart-y-label" x="4" y="141">{shortMoney(maxAmount / 2)}</text>
+        <text className="chart-y-label" x="4" y="249">Rs 0</text>
+      </svg>
+    </div>
+  )
+}
+
+export default function DashboardPage({ bills, workers, onLoadSampleHistory }: DashboardPageProps) {
+  const [initialDate] = useState(() => new Date())
+  const [perspective, setPerspective] = useState<Perspective>('daily')
+  const [selectedDate, setSelectedDate] = useState(() => localDateKey(initialDate))
+  const [selectedMonth, setSelectedMonth] = useState(() => localMonthKey(initialDate))
+  const [selectedYear, setSelectedYear] = useState(() => String(initialDate.getFullYear()))
+  const [selectedBill, setSelectedBill] = useState<Bill | null>(null)
+  const [sampleMessage, setSampleMessage] = useState('')
+  const [loadingSamples, setLoadingSamples] = useState(false)
+  const today = localDateKey(initialDate)
+  const activeDate = validDateKey(selectedDate) ? selectedDate : today
+  const activeMonth = validMonthKey(selectedMonth) ? selectedMonth : localMonthKey(initialDate)
+  const activeYear = validYear(selectedYear) ? selectedYear : String(initialDate.getFullYear())
+
+  const range = useMemo(
+    () => getRange(perspective, activeDate, activeMonth, activeYear),
+    [perspective, activeDate, activeMonth, activeYear],
+  )
+  const previousRange = useMemo(() => {
+    if (perspective === 'daily') {
+      const start = new Date(range.start)
+      start.setDate(start.getDate() - 1)
+      return { start, end: range.start }
+    }
+    if (perspective === 'monthly') {
+      const start = new Date(range.start.getFullYear(), range.start.getMonth() - 1, 1)
+      return { start, end: range.start }
+    }
+    const start = new Date(range.start.getFullYear() - 1, 0, 1)
+    return { start, end: range.start }
+  }, [perspective, range])
+  const periodBills = useMemo(() => billsInRange(bills, range), [bills, range])
+  const previousBills = useMemo(() => billsInRange(bills, previousRange), [bills, previousRange])
+  const totals = useMemo(() => totalsForBills(periodBills), [periodBills])
+  const chartPoints = useMemo(
+    () => makeChartPoints(periodBills, perspective, activeMonth, activeYear),
+    [periodBills, perspective, activeMonth, activeYear],
+  )
+  const products = useMemo(
+    () => [...productTotalsForBills(periodBills).values()].sort((a, b) => b.quantity - a.quantity || b.income - a.income),
+    [periodBills],
+  )
+  const previousProducts = useMemo(() => productTotalsForBills(previousBills), [previousBills])
+  const categories = useMemo(
+    () => categoryTotalsForBills(periodBills).sort((a, b) => b.quantity - a.quantity),
+    [periodBills],
+  )
+  const previousCategories = useMemo(() => categoryTotalsForBills(previousBills), [previousBills])
+  const activeWorkers = useMemo(() => {
+    const entries = new Map<string, WorkerAnalyticsEntry>()
+    for (const worker of workers) entries.set(worker.id, worker)
+    for (const bill of periodBills) {
+      for (const item of bill.items) {
+        const name = item.workerName || 'Unassigned'
+        if (item.workerId) {
+          if (!entries.has(item.workerId)) entries.set(item.workerId, { id: item.workerId, name })
+        } else if (!workers.some((worker) => worker.name.trim().toLowerCase() === name.trim().toLowerCase())) {
+          entries.set(`legacy-${name.toLowerCase()}`, { name })
+        }
+      }
+    }
+    return [...entries.values()]
+  }, [periodBills, workers])
+  const workerTotals = useMemo(() => activeWorkers.map((worker) => {
+    const metrics = emptyTotals()
+    for (const bill of periodBills) {
+      for (const item of bill.items) {
+        const matchesWorker = worker.id
+          ? item.workerId === worker.id ||
+            (!item.workerId && (item.workerName || 'Unassigned').trim().toLowerCase() === worker.name.trim().toLowerCase())
+          : !item.workerId && (item.workerName || 'Unassigned').trim().toLowerCase() === worker.name.trim().toLowerCase()
+        if (!matchesWorker) continue
+        metrics.quantity += item.quantity
+        metrics.income += item.sellingPrice * item.quantity
+        metrics.profit += (item.sellingPrice - item.buyingPrice) * item.quantity
+      }
+    }
+    return { name: worker.name, ...metrics, share: totals.income > 0 ? (metrics.income / totals.income) * 100 : 0 }
+  }).sort((a, b) => b.income - a.income), [activeWorkers, periodBills, totals.income])
+  const risingProducts = useMemo(() => {
+    return [...products]
+      .map((product) => ({
+        ...product,
+        previousQuantity: previousProducts.get(product.code)?.quantity ?? 0,
+        increase: product.quantity - (previousProducts.get(product.code)?.quantity ?? 0),
+      }))
+      .filter((product) => product.increase > 0)
+      .sort((a, b) => b.increase - a.increase || b.quantity - a.quantity)
+      .slice(0, 5)
+  }, [previousProducts, products])
+  const risingCategory = useMemo(() => {
+    return categories
+      .map((category) => {
+        const previousQuantity = previousCategories.find((previous) => previous.category === category.category)?.quantity ?? 0
+        const growth = previousQuantity === 0
+          ? (category.quantity > 0 ? Number.POSITIVE_INFINITY : 0)
+          : (category.quantity - previousQuantity) / previousQuantity
+        return { ...category, previousQuantity, growth }
+      })
+      .filter((category) => category.quantity > category.previousQuantity)
+      .sort((a, b) => b.growth - a.growth || b.quantity - a.quantity)[0]
+  }, [categories, previousCategories])
+  const dayBills = useMemo(
+    () => [...periodBills].sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+    [periodBills],
+  )
+  const hasEstimatedCosts = periodBills.some((bill) =>
+    bill.items.some((item) => item.buyingPriceEstimated),
+  )
+  const topCategory = categories[0]
+  const profitMargin = totals.income > 0 ? (totals.profit / totals.income) * 100 : 0
+  const selectedPeriodLabel = perspective === 'daily'
+    ? new Date(`${activeDate}T00:00:00`).toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })
+    : perspective === 'monthly'
+      ? new Date(`${activeMonth}-01T00:00:00`).toLocaleDateString(undefined, { month: 'long', year: 'numeric' })
+      : activeYear
+  const chartDescription = perspective === 'daily'
+    ? 'Sales by hour'
+    : perspective === 'monthly'
+      ? 'Sales by day'
+      : 'Sales by month'
+
+  async function loadSamples() {
+    setLoadingSamples(true)
+    try {
+      const loadedCount = await onLoadSampleHistory()
+      setSampleMessage(loadedCount > 0
+        ? `${loadedCount} sample bills added across this year.`
+        : 'No sample bills could be added. Check that stock is available.')
+    } catch (error) {
+      setSampleMessage(error instanceof Error ? error.message : 'Could not load sample sales history.')
+    } finally {
+      setLoadingSamples(false)
+    }
+  }
+
+  return (
+    <div className="page-content dashboard-page">
+      <div className="page-heading dashboard-heading">
+        <div>
+          <p className="eyebrow">BUSINESS OVERVIEW</p>
+          <h1>Dashboard</h1>
+          <p className="heading-subtitle">Sales, profit and product performance for your shop.</p>
+        </div>
+        <button type="button" className="button button-sample-history" onClick={loadSamples} disabled={loadingSamples}>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v3m0 12v3M3 12h3m12 0h3M5.6 5.6l2.1 2.1m8.6 8.6 2.1 2.1m0-12.8-2.1 2.1m-8.6 8.6-2.1 2.1M8 12a4 4 0 1 0 8 0 4 4 0 0 0-8 0Z" /></svg>
+          {loadingSamples ? 'Loading sample history...' : 'Load sample sales history'}
+        </button>
+      </div>
+      {sampleMessage && <p className="sample-history-message" role="status">{sampleMessage}</p>}
+
+      <section className="panel period-panel">
+        <div className="period-tabs" role="tablist" aria-label="Dashboard time perspective">
+          {([
+            ['daily', 'Daily'],
+            ['monthly', 'Monthly'],
+            ['yearly', 'Yearly'],
+          ] as const).map(([value, label]) => (
+            <button
+              key={value}
+              type="button"
+              role="tab"
+              aria-selected={perspective === value}
+              className={`period-tab ${perspective === value ? 'active' : ''}`}
+              onClick={() => setPerspective(value)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <div className="period-control">
+          {perspective === 'daily' && (
+            <label>
+              <span>Viewing date</span>
+              <input type="date" value={activeDate} onChange={(event) => setSelectedDate(event.target.value)} />
+            </label>
+          )}
+          {perspective === 'monthly' && (
+            <label>
+              <span>Viewing month</span>
+              <input type="month" value={activeMonth} onChange={(event) => setSelectedMonth(event.target.value)} />
+            </label>
+          )}
+          {perspective === 'yearly' && (
+            <label>
+              <span>Viewing year</span>
+              <input type="number" min="2000" max="2100" value={activeYear} onChange={(event) => setSelectedYear(event.target.value)} />
+            </label>
+          )}
+        </div>
+      </section>
+
+      <div className="dashboard-context"><span className="context-dot" /> Showing results for <strong>{selectedPeriodLabel}</strong></div>
+      {hasEstimatedCosts && (
+        <p className="legacy-cost-warning" role="status">
+          Some bills predate cost tracking. Their profit uses the current item cost where available, so treat those figures as estimates.
+        </p>
+      )}
+
+      <section className="dashboard-section">
+        <div className="dashboard-section-heading">
+          <div><p className="eyebrow">PERFORMANCE SNAPSHOT</p><h2>Income &amp; profit overview</h2></div>
+          <span className="period-count">{periodBills.length} {periodBills.length === 1 ? 'bill' : 'bills'} in period</span>
+        </div>
+        <div className="kpi-grid">
+          <article className="panel kpi-card kpi-income">
+            <div className="kpi-top"><span>Total income</span><span className="kpi-icon">↗</span></div>
+            <strong>{formatMoney(totals.income)}</strong>
+            <small>Sales revenue for this period</small>
+          </article>
+          <article className="panel kpi-card kpi-profit">
+            <div className="kpi-top"><span>Total profit</span><span className="kpi-icon">◈</span></div>
+            <strong>{formatMoney(totals.profit)}</strong>
+            <small>{profitMargin.toFixed(1)}% profit margin</small>
+          </article>
+          <article className="panel kpi-card kpi-bills">
+            <div className="kpi-top"><span>Total bills issued</span><span className="kpi-icon">▤</span></div>
+            <strong>{periodBills.length}</strong>
+            <small>Completed customer bills</small>
+          </article>
+          <article className="panel kpi-card kpi-pieces">
+            <div className="kpi-top"><span>Garments sold</span><span className="kpi-icon">♧</span></div>
+            <strong>{totals.quantity}</strong>
+            <small>Pieces sold in this period</small>
+          </article>
+        </div>
+      </section>
+
+      <section className="dashboard-section panel dashboard-chart-panel">
+        <div className="dashboard-section-heading chart-section-heading">
+          <div><p className="eyebrow">SALES ACTIVITY</p><h2>How sales happen</h2><p>{chartDescription} · Income and profit</p></div>
+          <div className="chart-legend"><span><i className="legend-income" /> Income</span><span><i className="legend-profit" /> Profit</span></div>
+        </div>
+        <SalesChart points={chartPoints} perspective={perspective} />
+        {perspective === 'daily' && (
+          <div className="daily-bills-log">
+            <div className="log-heading">
+              <div><h3>Selected day&apos;s bills log</h3><p>{dayBills.length} {dayBills.length === 1 ? 'bill' : 'bills'} issued</p></div>
+              <span className="log-date">{activeDate}</span>
+            </div>
+            <div className="table-scroll">
+              <table className="data-table dashboard-table bill-log-table">
+                <thead><tr><th>BILL NUMBER</th><th>TIME</th><th>CUSTOMER</th><th>ITEMS</th><th className="align-right">TOTAL</th><th /></tr></thead>
+                <tbody>
+                  {dayBills.map((bill) => (
+                    <tr key={bill.billNumber}>
+                      <td><span className="item-code">{bill.billNumber}</span></td>
+                      <td>{new Date(bill.createdAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</td>
+                      <td>{bill.customerName || 'Walk-in customer'}</td>
+                      <td>{bill.items.reduce((quantity, item) => quantity + item.quantity, 0)} pcs</td>
+                      <td className="align-right table-money">{formatMoney(totalsForBills([bill]).income)}</td>
+                      <td><button type="button" className="button button-reprint" onClick={() => setSelectedBill(bill)}>View / Print</button></td>
+                    </tr>
+                  ))}
+                  {dayBills.length === 0 && <tr><td className="dashboard-empty" colSpan={6}>No bills were issued on this date.</td></tr>}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+      </section>
+
+      <section className="dashboard-section panel">
+        <div className="dashboard-section-heading">
+          <div><p className="eyebrow">TEAM RESULTS</p><h2>Worker performance</h2><p>Sales contribution for {selectedPeriodLabel}</p></div>
+          <span className="period-count">{workerTotals.length} {workerTotals.length === 1 ? 'worker' : 'workers'}</span>
+        </div>
+        <div className="table-scroll">
+          <table className="data-table dashboard-table worker-performance-table">
+            <thead><tr><th>WORKER NAME</th><th>PIECES SOLD</th><th>TOTAL SALES INCOME</th><th>TOTAL PROFIT</th><th>CONTRIBUTION</th></tr></thead>
+            <tbody>
+              {workerTotals.map((worker) => (
+                <tr key={worker.name}>
+                  <td><span className="dashboard-worker"><span className="worker-avatar">{worker.name.slice(0, 1)}</span><strong>{worker.name}</strong></span></td>
+                  <td>{worker.quantity}</td>
+                  <td className="table-money">{formatMoney(worker.income)}</td>
+                  <td className={worker.profit < 0 ? 'negative-money' : 'table-money'}>{formatMoney(worker.profit)}</td>
+                  <td>
+                    <div className="contribution-cell">
+                      <div className="contribution-track"><span style={{ width: `${worker.share}%` }} /></div>
+                      <strong>{worker.share.toFixed(1)}%</strong>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+              {workerTotals.length === 0 && <tr><td className="dashboard-empty" colSpan={5}>No workers have been recorded.</td></tr>}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <div className="dashboard-two-column">
+        <section className="dashboard-section panel">
+          <div className="dashboard-section-heading">
+            <div><p className="eyebrow">PRODUCT RANKING</p><h2>Most selling products</h2><p>Ranked by pieces sold</p></div>
+          </div>
+          <div className="table-scroll">
+            <table className="data-table dashboard-table product-table">
+              <thead><tr><th>PRODUCT</th><th>UNITS</th><th>INCOME</th><th>PROFIT</th></tr></thead>
+              <tbody>
+                {products.slice(0, 8).map((product, index) => (
+                  <tr key={product.code} className={index === 0 ? 'best-row' : ''}>
+                    <td>
+                      <div className="ranked-product">
+                        <span className={`rank-number ${index === 0 ? 'rank-best' : ''}`}>{String(index + 1).padStart(2, '0')}</span>
+                        <div><strong>{product.name}</strong><small>{product.code} · {product.category}</small></div>
+                        {index === 0 && <span className="best-badge">#1 BEST</span>}
+                      </div>
+                    </td>
+                    <td>{product.quantity}</td>
+                    <td className="table-money">{formatMoney(product.income)}</td>
+                    <td className={product.profit < 0 ? 'negative-money' : 'table-money'}>{formatMoney(product.profit)}</td>
+                  </tr>
+                ))}
+                {products.length === 0 && <tr><td className="dashboard-empty" colSpan={4}>No products sold in this period.</td></tr>}
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <section className="dashboard-section panel">
+          <div className="dashboard-section-heading">
+            <div><p className="eyebrow">CATEGORY MIX</p><h2>Most selling categories</h2><p>All clothing categories · share by pieces</p></div>
+          </div>
+          <div className="category-performance-list">
+            {categories.map((category, index) => {
+              const share = totals.quantity > 0 ? (category.quantity / totals.quantity) * 100 : 0
+              return (
+                <div className={`category-performance ${index === 0 && category.quantity > 0 ? 'category-top' : ''}`} key={category.category}>
+                  <div className="category-performance-heading">
+                    <strong>{category.category}</strong>
+                    {index === 0 && category.quantity > 0 && <span className="best-badge">#1 TOP</span>}
+                    <span className="category-units">{category.quantity} pcs</span>
+                  </div>
+                  <div className="category-share-track"><span style={{ width: `${share}%` }} /></div>
+                  <div className="category-financials"><span>Income <strong>{formatMoney(category.income)}</strong></span><span>Profit <strong>{formatMoney(category.profit)}</strong></span><small>{share.toFixed(1)}% share</small></div>
+                </div>
+              )
+            })}
+          </div>
+          {topCategory && topCategory.quantity > 0 && <p className="category-leader-note">Leading category: <strong>{topCategory.category}</strong> · {topCategory.quantity} pieces</p>}
+        </section>
+      </div>
+
+      <section className="dashboard-section panel trends-panel">
+        <div className="dashboard-section-heading">
+          <div><p className="eyebrow">PERIOD-OVER-PERIOD</p><h2>New trends</h2><p>Compared with the previous {perspective === 'daily' ? 'day' : perspective === 'monthly' ? 'month' : 'year'}</p></div>
+          <span className="trend-up-indicator">↗ Growth watch</span>
+        </div>
+        <div className="trends-grid">
+          <div className="trend-list-block">
+            <h3>Trending up products</h3>
+            <p className="trend-block-caption">Items with the largest increase in pieces sold</p>
+            {risingProducts.length > 0 ? (
+              <div className="rising-products-list">
+                {risingProducts.map((product) => (
+                  <div className="rising-product-row" key={product.code}>
+                    <span className="rising-arrow">↑</span>
+                    <div className="rising-product-name"><strong>{product.name}</strong><small>{product.code} · {product.increase} more pieces</small></div>
+                    <TrendBadge current={product.quantity} previous={product.previousQuantity} />
+                  </div>
+                ))}
+              </div>
+            ) : <div className="trend-empty">No products are trending up in this period.</div>}
+          </div>
+          <div className="trending-category-card">
+            <span className="trending-icon">↗</span>
+            <p className="eyebrow">FASTEST-GROWING CATEGORY</p>
+            {risingCategory ? (
+              <>
+                <h3>{risingCategory.category}</h3>
+                <p>{risingCategory.quantity - risingCategory.previousQuantity} additional pieces sold vs. previous period</p>
+                <TrendBadge current={risingCategory.quantity} previous={risingCategory.previousQuantity} newLabel="New category" />
+              </>
+            ) : (
+              <>
+                <h3>No category growth yet</h3>
+                <p>Sales growth will appear here when a category outsells its previous period.</p>
+              </>
+            )}
+          </div>
+        </div>
+      </section>
+
+      {selectedBill && (
+        <BillReceipt
+          bill={selectedBill}
+          title="Bill receipt"
+          description="Review or print this completed customer bill."
+          onClose={() => setSelectedBill(null)}
+        />
+      )}
+    </div>
+  )
+}
