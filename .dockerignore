@@ -1,0 +1,15 @@
+.git
+.gitignore
+README.md
+backend/venv
+backend/__pycache__
+backend/*.pyc
+backend/*.pyo
+backend/*.pyd
+backend/store.db
+backend/store.db-*
+frontend/Salty/node_modules
+frontend/Salty/dist
+frontend/Salty/.env
+frontend/Salty/.env.*
+!frontend/Salty/.env.example

@@ -3,12 +3,14 @@ import os
 import re
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import List
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from sqlalchemy import func, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session, joinedload
@@ -432,3 +434,23 @@ def seed_sample_bills(db: Session = Depends(get_db)):
         bills_added += 1
     db.commit()
     return {"bills_added": bills_added}
+
+
+STATIC_DIR = Path(
+    os.getenv("STATIC_DIR", str(Path(__file__).resolve().parent / "static"))
+)
+
+if STATIC_DIR.is_dir() and (STATIC_DIR / "index.html").is_file():
+    static_root = STATIC_DIR.resolve()
+    assets_dir = static_root / "assets"
+    if assets_dir.is_dir():
+        app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    def serve_frontend(full_path: str):
+        if full_path == "api" or full_path.startswith("api/") or full_path == "health":
+            raise HTTPException(status_code=404, detail="Not found.")
+        candidate = (static_root / full_path).resolve()
+        if full_path and candidate.is_file() and candidate.is_relative_to(static_root):
+            return FileResponse(candidate)
+        return FileResponse(static_root / "index.html")
