@@ -3,9 +3,10 @@ import tempfile
 import unittest
 from datetime import datetime
 from pathlib import Path
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import sessionmaker
 
@@ -725,6 +726,33 @@ class BackendApiTests(unittest.TestCase):
                 self.client.app.dependency_overrides.pop(get_db, None)
             else:
                 self.client.app.dependency_overrides[get_db] = original_override
+
+    def test_autocommit_migrations_retry_transient_lock_errors(self):
+        calls = {"count": 0}
+
+        def fail_first_attempt(_connection, _cursor, statement, parameters, _context, _many):
+            if statement == "SELECT 42" and calls["count"] == 0:
+                calls["count"] += 1
+                raise OperationalError(
+                    statement,
+                    parameters,
+                    Exception("database is locked"),
+                )
+            calls["count"] += 1
+
+        event.listen(self.test_engine, "before_cursor_execute", fail_first_attempt)
+        try:
+            with patch.object(database.time, "sleep") as sleep:
+                result = database._execute_autocommit_with_retry(
+                    self.test_engine,
+                    "SELECT 42",
+                    fetch_scalar=True,
+                )
+            self.assertEqual(result, 42)
+            self.assertEqual(calls["count"], 2)
+            sleep.assert_called_once_with(1)
+        finally:
+            event.remove(self.test_engine, "before_cursor_execute", fail_first_attempt)
 
     def test_safe_migrations_and_api_no_cache_headers(self):
         from sqlalchemy import inspect

@@ -1,4 +1,5 @@
 import os
+import time
 from typing import Optional, Sequence, Tuple
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -11,8 +12,9 @@ from sqlalchemy import (
     inspect,
     text,
 )
-from sqlalchemy.schema import CreateTable
+from sqlalchemy.exc import InternalError, OperationalError
 from sqlalchemy.orm import declarative_base, sessionmaker
+from sqlalchemy.schema import CreateTable
 
 
 DEFAULT_DATABASE_PATH = os.path.join(
@@ -107,19 +109,49 @@ def create_db_engine(database_url: str):
                 parsed_url.fragment,
             )
         )
+    connect_args = {"connect_timeout": 15}
+    if parsed_url.scheme.startswith("postgresql"):
+        connect_args["prepare_threshold"] = None
     return create_engine(
         normalized_url,
         pool_pre_ping=True,
         pool_recycle=240,
         pool_size=5,
         max_overflow=10,
-        connect_args={"connect_timeout": 15},
+        connect_args=connect_args,
     )
 
 
 def get_database_type(target_engine) -> str:
     """Return a concise database type label for the API health response."""
     return "postgresql" if target_engine.dialect.name == "postgresql" else "sqlite_temporary"
+
+
+def _is_transient_migration_error(error: Exception) -> bool:
+    message = str(error).lower()
+    return any(
+        marker in message
+        for marker in ("lock", "timeout", "timed out", "deadlock", "idle-in-transaction")
+    )
+
+
+def _execute_autocommit_with_retry(
+    target_engine,
+    statement: str,
+    parameters: Optional[dict] = None,
+    fetch_scalar: bool = False,
+):
+    for attempt in range(3):
+        try:
+            with target_engine.connect().execution_options(
+                isolation_level="AUTOCOMMIT"
+            ) as connection:
+                result = connection.execute(text(statement), parameters or {})
+                return result.scalar() if fetch_scalar else None
+        except (OperationalError, InternalError) as error:
+            if attempt == 2 or not _is_transient_migration_error(error):
+                raise
+            time.sleep(1)
 
 
 def _sqlite_table_needs_rebuild(target_engine, table_name: str) -> bool:
@@ -245,115 +277,161 @@ def _rebuild_sqlite_table(connection, target_table: Table, first_shop_id: Option
 
 def _migrate_postgresql(target_engine) -> None:
     table_names = ("stock_items", "workers", "bills")
-    inspector = inspect(target_engine)
-    with target_engine.begin() as connection:
-        first_shop_id = connection.execute(
-            text("SELECT id FROM shops ORDER BY id ASC LIMIT 1")
-        ).scalar_one_or_none()
+    first_shop_id = _execute_autocommit_with_retry(
+        target_engine,
+        "SELECT id FROM shops ORDER BY id ASC LIMIT 1",
+        fetch_scalar=True,
+    )
 
-        for table_name in table_names:
-            if not inspector.has_table(table_name):
-                continue
-            columns = {
-                column["name"] for column in inspector.get_columns(table_name)
-            }
-            added_shop_id = "shop_id" not in columns
-            if added_shop_id:
-                connection.execute(
-                    text(
-                        f'ALTER TABLE "{table_name}" ADD COLUMN "shop_id" INTEGER '
-                        "REFERENCES shops(id) ON DELETE CASCADE"
-                    )
-                )
-            if first_shop_id is not None:
-                connection.execute(
-                    text(
-                        f'UPDATE "{table_name}" SET shop_id = :shop_id '
-                        "WHERE shop_id IS NULL"
-                    ),
-                    {"shop_id": first_shop_id},
-                )
-            elif connection.execute(
-                text(f'SELECT EXISTS (SELECT 1 FROM "{table_name}" LIMIT 1)')
-            ).scalar_one():
+    for table_name in table_names:
+        inspector = inspect(target_engine)
+        if not inspector.has_table(table_name):
+            continue
+        columns = {
+            column["name"]: column
+            for column in inspector.get_columns(table_name)
+        }
+        added_shop_id = "shop_id" not in columns
+        if added_shop_id:
+            _execute_autocommit_with_retry(
+                target_engine,
+                f'ALTER TABLE "{table_name}" ADD COLUMN IF NOT EXISTS "shop_id" INTEGER '
+                "REFERENCES shops(id) ON DELETE CASCADE",
+            )
+
+        has_rows_without_shop = _execute_autocommit_with_retry(
+            target_engine,
+            f'SELECT EXISTS (SELECT 1 FROM "{table_name}" WHERE shop_id IS NULL)',
+            fetch_scalar=True,
+        )
+        if has_rows_without_shop:
+            if first_shop_id is None:
                 raise RuntimeError(
                     f"Cannot migrate {table_name}: legacy rows exist but no shop account is available."
                 )
-
-            connection.execute(
-                text(f'ALTER TABLE "{table_name}" ALTER COLUMN "shop_id" SET NOT NULL')
+            _execute_autocommit_with_retry(
+                target_engine,
+                f'UPDATE "{table_name}" SET shop_id = :shop_id '
+                "WHERE shop_id IS NULL",
+                {"shop_id": first_shop_id},
             )
 
-            foreign_keys = [] if added_shop_id else inspector.get_foreign_keys(table_name)
-            shop_foreign_keys = [
-                foreign_key
-                for foreign_key in foreign_keys
-                if "shop_id" in foreign_key.get("constrained_columns", [])
-            ]
-            cascade_key = next(
-                (
-                    foreign_key
-                    for foreign_key in shop_foreign_keys
-                    if (foreign_key.get("options") or {}).get("ondelete", "").upper()
-                    == "CASCADE"
-                ),
-                None,
-            )
-            if cascade_key is None:
-                for foreign_key in shop_foreign_keys:
-                    if foreign_key.get("name"):
-                        connection.execute(
-                            text(
-                                f'ALTER TABLE "{table_name}" DROP CONSTRAINT '
-                                f'"{foreign_key["name"]}"'
-                            )
-                        )
-                constraint_name = f"fk_{table_name}_shop_id_shops"
-                connection.execute(
-                    text(
-                        f'ALTER TABLE "{table_name}" ADD CONSTRAINT "{constraint_name}" '
-                        "FOREIGN KEY (shop_id) REFERENCES shops(id) ON DELETE CASCADE"
-                    )
-                )
-            connection.execute(
-                text(
-                    f'CREATE INDEX IF NOT EXISTS "ix_{table_name}_shop_id" '
-                    f'ON "{table_name}" (shop_id)'
-                )
+        if added_shop_id or columns["shop_id"]["nullable"]:
+            _execute_autocommit_with_retry(
+                target_engine,
+                f'ALTER TABLE "{table_name}" ALTER COLUMN "shop_id" SET NOT NULL',
             )
 
-        connection.execute(
-            text("ALTER TABLE stock_items DROP CONSTRAINT IF EXISTS stock_items_code_key")
+        inspector = inspect(target_engine)
+        shop_foreign_keys = [
+            foreign_key
+            for foreign_key in inspector.get_foreign_keys(table_name)
+            if "shop_id" in foreign_key.get("constrained_columns", [])
+        ]
+        has_cascade = any(
+            (foreign_key.get("options") or {}).get("ondelete", "").upper()
+            == "CASCADE"
+            for foreign_key in shop_foreign_keys
         )
-        connection.execute(
-            text("ALTER TABLE bills DROP CONSTRAINT IF EXISTS bills_bill_number_key")
-        )
+        if not has_cascade:
+            for foreign_key in shop_foreign_keys:
+                if foreign_key.get("name"):
+                    _execute_autocommit_with_retry(
+                        target_engine,
+                        f'ALTER TABLE "{table_name}" DROP CONSTRAINT IF EXISTS '
+                        f'"{foreign_key["name"]}"',
+                    )
+            constraint_name = f"fk_{table_name}_shop_id_shops"
+            _execute_autocommit_with_retry(
+                target_engine,
+                f"""
+                DO $$
+                BEGIN
+                    IF NOT EXISTS (
+                        SELECT 1 FROM pg_constraint
+                        WHERE conname = '{constraint_name}'
+                          AND conrelid = '"{table_name}"'::regclass
+                    ) THEN
+                        ALTER TABLE "{table_name}"
+                        ADD CONSTRAINT "{constraint_name}"
+                        FOREIGN KEY (shop_id) REFERENCES shops(id) ON DELETE CASCADE;
+                    END IF;
+                END
+                $$;
+                """,
+            )
 
-        for table_name, old_index, column_name, constraint_name in (
-            ("stock_items", "ix_stock_items_code", "code", "uq_shop_item_code"),
-            ("bills", "ix_bills_bill_number", "bill_number", "uq_shop_bill_number"),
-        ):
-            indexes = {index["name"]: index for index in inspector.get_indexes(table_name)}
-            old_index_info = indexes.get(old_index)
-            if old_index_info and old_index_info.get("unique"):
-                connection.execute(text(f'DROP INDEX IF EXISTS "{old_index}"'))
-                connection.execute(
-                    text(
-                        f'CREATE INDEX IF NOT EXISTS "{old_index}" '
-                        f'ON "{table_name}" ("{column_name}")'
-                    )
-                )
-            unique_constraints = {
-                constraint["name"]
-                for constraint in inspector.get_unique_constraints(table_name)
-            }
-            if constraint_name not in unique_constraints:
-                connection.execute(
-                    text(
-                        f'ALTER TABLE "{table_name}" ADD CONSTRAINT "{constraint_name}" '
-                        f"UNIQUE (shop_id, {column_name})"
-                    )
-                )
+        indexes = {
+            index["name"] for index in inspect(target_engine).get_indexes(table_name)
+        }
+        shop_index = f"ix_{table_name}_shop_id"
+        if shop_index not in indexes:
+            _execute_autocommit_with_retry(
+                target_engine,
+                f'CREATE INDEX IF NOT EXISTS "{shop_index}" '
+                f'ON "{table_name}" (shop_id)',
+            )
+
+    for table_name, constraint_name in (
+        ("stock_items", "stock_items_code_key"),
+        ("bills", "bills_bill_number_key"),
+    ):
+        if not inspect(target_engine).has_table(table_name):
+            continue
+        constraints = {
+            constraint["name"]
+            for constraint in inspect(target_engine).get_unique_constraints(table_name)
+        }
+        if constraint_name in constraints:
+            _execute_autocommit_with_retry(
+                target_engine,
+                f'ALTER TABLE "{table_name}" DROP CONSTRAINT IF EXISTS '
+                f'"{constraint_name}"',
+            )
+
+    for table_name, old_index, column_name, constraint_name in (
+        ("stock_items", "ix_stock_items_code", "code", "uq_shop_item_code"),
+        ("bills", "ix_bills_bill_number", "bill_number", "uq_shop_bill_number"),
+    ):
+        if not inspect(target_engine).has_table(table_name):
+            continue
+        indexes = {
+            index["name"]: index
+            for index in inspect(target_engine).get_indexes(table_name)
+        }
+        old_index_info = indexes.get(old_index)
+        if old_index_info and old_index_info.get("unique"):
+            _execute_autocommit_with_retry(
+                target_engine, f'DROP INDEX IF EXISTS "{old_index}"'
+            )
+            _execute_autocommit_with_retry(
+                target_engine,
+                f'CREATE INDEX IF NOT EXISTS "{old_index}" '
+                f'ON "{table_name}" ("{column_name}")',
+            )
+        unique_constraints = {
+            constraint["name"]
+            for constraint in inspect(target_engine).get_unique_constraints(table_name)
+        }
+        if constraint_name not in unique_constraints:
+            _execute_autocommit_with_retry(
+                target_engine,
+                f"""
+                DO $$
+                BEGIN
+                    IF NOT EXISTS (
+                        SELECT 1 FROM pg_constraint
+                        WHERE conname = '{constraint_name}'
+                          AND conrelid = '"{table_name}"'::regclass
+                    ) THEN
+                        ALTER TABLE "{table_name}"
+                        ADD CONSTRAINT "{constraint_name}"
+                        UNIQUE (shop_id, "{column_name}");
+                    END IF;
+                END
+                $$;
+                """,
+            )
 
 
 def _migrate_sqlite(target_engine) -> None:
@@ -403,95 +481,119 @@ def run_safe_column_migrations(
     target_engine,
     table_names: Optional[Sequence[str]] = None,
 ) -> None:
-    """Add safe nullable columns and backfill legacy values without rebuilding tables."""
+    """Apply additive schema changes and null backfills in short autocommit calls."""
     allowed_tables = set(table_names) if table_names is not None else None
-    inspector = inspect(target_engine)
-    with target_engine.begin() as connection:
-        for table_name, column_name, postgres_type, sqlite_type in SAFE_COLUMN_MIGRATIONS:
-            if allowed_tables is not None and table_name not in allowed_tables:
-                continue
-            if not inspector.has_table(table_name):
-                continue
-            existing_columns = {
-                column["name"] for column in inspector.get_columns(table_name)
+    for table_name, column_name, postgres_type, sqlite_type in SAFE_COLUMN_MIGRATIONS:
+        if allowed_tables is not None and table_name not in allowed_tables:
+            continue
+        inspector = inspect(target_engine)
+        if not inspector.has_table(table_name):
+            continue
+        existing_columns = {
+            column["name"] for column in inspector.get_columns(table_name)
+        }
+        if column_name in existing_columns:
+            continue
+        if target_engine.dialect.name == "postgresql":
+            statement = (
+                f'ALTER TABLE "{table_name}" ADD COLUMN IF NOT EXISTS '
+                f'"{column_name}" {postgres_type}'
+            )
+        elif target_engine.dialect.name == "sqlite":
+            statement = (
+                f'ALTER TABLE "{table_name}" ADD COLUMN '
+                f'"{column_name}" {sqlite_type}'
+            )
+        else:
+            continue
+        try:
+            _execute_autocommit_with_retry(target_engine, statement)
+        except OperationalError:
+            refreshed_columns = {
+                column["name"]
+                for column in inspect(target_engine).get_columns(table_name)
             }
-            if column_name in existing_columns:
-                continue
-            if target_engine.dialect.name == "postgresql":
-                connection.execute(
-                    text(
-                        f'ALTER TABLE "{table_name}" ADD COLUMN IF NOT EXISTS '
-                        f'"{column_name}" {postgres_type}'
-                    )
-                )
-            elif target_engine.dialect.name == "sqlite":
-                connection.execute(
-                    text(
-                        f'ALTER TABLE "{table_name}" ADD COLUMN '
-                        f'"{column_name}" {sqlite_type}'
-                    )
-                )
-            inspector.clear_cache()
+            if column_name not in refreshed_columns:
+                raise
 
-        for table_name, statement in (
-            (
-                "shops",
-                "UPDATE shops SET card_commission_rate = 3.0 "
-                "WHERE card_commission_rate IS NULL",
-            ),
-            (
-                "bills",
-                "UPDATE bills SET payment_method = 'cash' "
-                "WHERE payment_method IS NULL",
-            ),
-            (
-                "bills",
-                "UPDATE bills SET card_commission_rate = 0.0 "
-                "WHERE card_commission_rate IS NULL",
-            ),
-            (
-                "bills",
-                "UPDATE bills SET card_commission_rate = 0.0, "
-                "card_commission_amount = 0.0 "
-                "WHERE card_commission_amount IS NULL",
-            ),
+    backfills = (
+        (
+            "shops",
+            "SELECT EXISTS (SELECT 1 FROM shops WHERE card_commission_rate IS NULL)",
+            "UPDATE shops SET card_commission_rate = 3.0 "
+            "WHERE card_commission_rate IS NULL",
+        ),
+        (
+            "bills",
+            "SELECT EXISTS (SELECT 1 FROM bills WHERE payment_method IS NULL)",
+            "UPDATE bills SET payment_method = 'cash' WHERE payment_method IS NULL",
+        ),
+        (
+            "bills",
+            "SELECT EXISTS (SELECT 1 FROM bills WHERE card_commission_rate IS NULL)",
+            "UPDATE bills SET card_commission_rate = 0.0 "
+            "WHERE card_commission_rate IS NULL",
+        ),
+        (
+            "bills",
+            "SELECT EXISTS (SELECT 1 FROM bills WHERE card_commission_amount IS NULL)",
+            "UPDATE bills SET card_commission_rate = 0.0, "
+            "card_commission_amount = 0.0 "
+            "WHERE card_commission_amount IS NULL",
+        ),
+    )
+    for table_name, condition, statement in backfills:
+        if allowed_tables is not None and table_name not in allowed_tables:
+            continue
+        if inspect(target_engine).has_table(table_name) and _execute_autocommit_with_retry(
+            target_engine,
+            condition,
+            fetch_scalar=True,
         ):
-            if allowed_tables is None or table_name in allowed_tables:
-                if inspector.has_table(table_name):
-                    connection.execute(text(statement))
+            _execute_autocommit_with_retry(target_engine, statement)
 
 
 def run_safe_migrations(target_engine) -> None:
     """Create missing tables and safely upgrade legacy single-shop data."""
     from models import Base
 
-    Base.metadata.create_all(bind=target_engine)
+    if target_engine.dialect.name == "postgresql":
+        with target_engine.connect().execution_options(
+            isolation_level="AUTOCOMMIT"
+        ) as connection:
+            Base.metadata.create_all(bind=connection)
+    else:
+        Base.metadata.create_all(bind=target_engine)
+
     if target_engine.dialect.name == "postgresql":
         _migrate_postgresql(target_engine)
     elif target_engine.dialect.name == "sqlite":
         _migrate_sqlite(target_engine)
 
-    inspector = inspect(target_engine)
-    with target_engine.begin() as connection:
-        for table_name, index_name, columns in (
-            (
-                "stock_items",
-                "ix_stock_items_shop_id_category",
-                "shop_id, category",
-            ),
-            (
-                "bills",
-                "ix_bills_shop_id_created_at",
-                "shop_id, created_at",
-            ),
-        ):
-            if inspector.has_table(table_name):
-                connection.execute(
-                    text(
-                        f'CREATE INDEX IF NOT EXISTS "{index_name}" '
-                        f'ON "{table_name}" ({columns})'
-                    )
-                )
+    for table_name, index_name, columns in (
+        (
+            "stock_items",
+            "ix_stock_items_shop_id_category",
+            "shop_id, category",
+        ),
+        (
+            "bills",
+            "ix_bills_shop_id_created_at",
+            "shop_id, created_at",
+        ),
+    ):
+        inspector = inspect(target_engine)
+        if not inspector.has_table(table_name):
+            continue
+        existing_indexes = {
+            index["name"] for index in inspector.get_indexes(table_name)
+        }
+        if index_name not in existing_indexes:
+            _execute_autocommit_with_retry(
+                target_engine,
+                f'CREATE INDEX IF NOT EXISTS "{index_name}" '
+                f'ON "{table_name}" ({columns})',
+            )
 
     run_safe_column_migrations(target_engine)
 
