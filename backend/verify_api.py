@@ -10,7 +10,7 @@ from sqlalchemy.orm import sessionmaker
 import main
 import database
 from database import get_db
-from models import Bill, BillItem, StockItem, Worker
+from models import Bill, BillItem, ShopAccount, StockItem, Worker
 from reset_for_launch import reset_database
 
 
@@ -43,8 +43,7 @@ class BackendApiTests(unittest.TestCase):
         main.app.dependency_overrides[get_db] = override_get_db
         cls.client_context = TestClient(main.app)
         cls.client = cls.client_context.__enter__()
-        cls.startup_stock_count = len(cls.client.get("/api/stock").json())
-        cls.startup_worker_count = len(cls.client.get("/api/workers").json())
+        cls.startup_health = cls.client.get("/api/health").json()
 
     @classmethod
     def tearDownClass(cls):
@@ -61,7 +60,22 @@ class BackendApiTests(unittest.TestCase):
             db.query(Bill).delete(synchronize_session=False)
             db.query(StockItem).delete(synchronize_session=False)
             db.query(Worker).delete(synchronize_session=False)
+            db.query(ShopAccount).filter(ShopAccount.role != "host").delete(synchronize_session=False)
             db.commit()
+        self.client.headers.clear()
+        reg = self.client.post(
+            "/api/auth/register",
+            json={
+                "shop_name": "Test Shop",
+                "owner_name": "Test Owner",
+                "phone_number": "0770000001",
+                "password": "testpassword",
+            },
+        )
+        self.assertEqual(reg.status_code, 201, reg.text)
+        self.shop_user = reg.json()["user"]
+        self.shop_id = self.shop_user["id"]
+        self.client.headers["Authorization"] = f"Bearer {reg.json()['access_token']}"
 
     def create_stock(self, category="Shirts", name="Test garment", price=1000, quantity=10):
         response = self.client.post(
@@ -82,8 +96,12 @@ class BackendApiTests(unittest.TestCase):
         return response.json()
 
     def test_startup_starts_with_empty_database(self):
-        self.assertEqual(self.startup_stock_count, 0)
-        self.assertEqual(self.startup_worker_count, 0)
+        self.assertEqual(
+            self.startup_health["counts"],
+            {"stock_items": 0, "workers": 0, "bills": 0},
+        )
+        self.assertEqual(self.client.get("/api/stock").json(), [])
+        self.assertEqual(self.client.get("/api/workers").json(), [])
         self.assertEqual(self.client.get("/health").json(), {"status": "ok"})
         self.assertEqual(self.client.post("/api/bills/seed-sample").status_code, 404)
 
@@ -437,12 +455,14 @@ class BackendApiTests(unittest.TestCase):
             db.add_all(
                 [
                     Bill(
+                        shop_id=self.shop_id,
                         bill_number="BILL-1001",
                         customer_name="Earlier absolute time",
                         created_at="2026-01-01T10:00:00+05:30",
                         grand_total=1,
                     ),
                     Bill(
+                        shop_id=self.shop_id,
                         bill_number="BILL-1002",
                         customer_name="Later absolute time",
                         created_at="2026-01-01T05:00:00+00:00",
@@ -553,6 +573,121 @@ class BackendApiTests(unittest.TestCase):
             self.assertIn("audit_note_test", columns)
         finally:
             database.SAFE_COLUMN_MIGRATIONS = prev_migrations
+
+    def test_multi_tenant_isolation_and_host_overview(self):
+        # Unauthenticated requests to protected endpoints must return 401
+        unauth_res = self.client.get("/api/stock", headers={"Authorization": ""})
+        self.assertEqual(unauth_res.status_code, 401)
+
+        # Shop A (from setUp) cannot access host overview
+        self.assertEqual(self.client.get("/api/host/overview").status_code, 403)
+
+        # Shop A creates sh001, worker, and BILL-1001
+        shop_a_worker = self.create_worker("Shop A Worker")
+        shop_a_item = self.create_stock(category="Shirts", name="Shop A Shirt", price=1200, quantity=10)
+        self.assertEqual(shop_a_item["code"], "sh001")
+        shop_a_bill = self.client.post(
+            "/api/bills",
+            json={
+                "items": [
+                    {
+                        "item_code": "sh001",
+                        "quantity": 1,
+                        "selling_price": 1800,
+                        "worker_id": shop_a_worker["id"],
+                    }
+                ]
+            },
+        )
+        self.assertEqual(shop_a_bill.status_code, 201, shop_a_bill.text)
+        self.assertEqual(shop_a_bill.json()["bill_number"], "BILL-1001")
+
+        # Duplicate phone registration returns 400
+        dup_reg = self.client.post(
+            "/api/auth/register",
+            json={
+                "shop_name": "Duplicate Phone Shop",
+                "owner_name": "Dup Owner",
+                "phone_number": "0770000001",
+                "password": "password123",
+            },
+        )
+        self.assertEqual(dup_reg.status_code, 400)
+        self.assertIn("Phone number is already registered", dup_reg.text)
+
+        # Register Shop B
+        reg_b = self.client.post(
+            "/api/auth/register",
+            json={
+                "shop_name": "Shop B Boutique",
+                "owner_name": "Owner B",
+                "phone_number": "0770000002",
+                "password": "passwordB",
+            },
+        )
+        self.assertEqual(reg_b.status_code, 201, reg_b.text)
+        headers_b = {"Authorization": f"Bearer {reg_b.json()['access_token']}"}
+
+        # Shop B starts completely clean and cannot see Shop A's data
+        self.assertEqual(self.client.get("/api/stock", headers=headers_b).json(), [])
+        self.assertEqual(self.client.get("/api/workers", headers=headers_b).json(), [])
+        self.assertEqual(self.client.get("/api/bills", headers=headers_b).json(), [])
+
+        # Shop B cannot modify or delete Shop A's records
+        self.assertEqual(
+            self.client.patch(f"/api/stock/{shop_a_item['id']}/restock", json={"quantity": 5}, headers=headers_b).status_code,
+            404,
+        )
+        self.assertEqual(
+            self.client.delete(f"/api/stock/{shop_a_item['id']}", headers=headers_b).status_code,
+            404,
+        )
+        self.assertEqual(
+            self.client.put(f"/api/workers/{shop_a_worker['id']}", json={"name": "Hijacked"}, headers=headers_b).status_code,
+            404,
+        )
+
+        # Shop B independently creates sh001, its own worker, and BILL-1001
+        worker_b = self.client.post("/api/workers", json={"name": "Shop B Worker"}, headers=headers_b)
+        self.assertEqual(worker_b.status_code, 201)
+        item_b = self.client.post(
+            "/api/stock",
+            json={"category": "Shirts", "name": "Shop B Shirt", "buying_price": 900, "quantity": 4},
+            headers=headers_b,
+        )
+        self.assertEqual(item_b.status_code, 201)
+        self.assertEqual(item_b.json()["code"], "sh001")
+        bill_b = self.client.post(
+            "/api/bills",
+            json={
+                "items": [
+                    {
+                        "item_code": "sh001",
+                        "quantity": 1,
+                        "selling_price": 1500,
+                        "worker_id": worker_b.json()["id"],
+                    }
+                ]
+            },
+            headers=headers_b,
+        )
+        self.assertEqual(bill_b.status_code, 201)
+        self.assertEqual(bill_b.json()["bill_number"], "BILL-1001")
+
+        # Host account (0768295010 / 1234@pass) can log in and view /api/host/overview
+        host_login = self.client.post(
+            "/api/auth/login",
+            json={"phone_number": "0768295010", "password": "1234@pass"},
+        )
+        self.assertEqual(host_login.status_code, 200, host_login.text)
+        self.assertEqual(host_login.json()["user"]["role"], "host")
+        host_headers = {"Authorization": f"Bearer {host_login.json()['access_token']}"}
+        overview = self.client.get("/api/host/overview", headers=host_headers)
+        self.assertEqual(overview.status_code, 200, overview.text)
+        overview_data = overview.json()
+        self.assertEqual(overview_data["total_shops"], 2)
+        self.assertEqual(overview_data["total_bills"], 2)
+        self.assertEqual(len(overview_data["shops"]), 2)
 
 
 if __name__ == "__main__":

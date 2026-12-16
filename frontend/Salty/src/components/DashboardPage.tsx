@@ -6,6 +6,7 @@ import { CATEGORIES, type Bill, type Category, type Worker } from '../types'
 type Perspective = 'daily' | 'monthly' | 'yearly'
 
 interface DashboardPageProps {
+  shopName: string
   bills: Bill[]
   workers: Worker[]
 }
@@ -301,7 +302,7 @@ function SalesChart({ points, perspective }: { points: ChartPoint[]; perspective
   )
 }
 
-export default function DashboardPage({ bills, workers }: DashboardPageProps) {
+export default function DashboardPage({ shopName, bills, workers }: DashboardPageProps) {
   const [initialDate] = useState(() => new Date())
   const [perspective, setPerspective] = useState<Perspective>('daily')
   const [selectedDate, setSelectedDate] = useState(() => localDateKey(initialDate))
@@ -688,6 +689,7 @@ export default function DashboardPage({ bills, workers }: DashboardPageProps) {
       {selectedBill && (
         <BillReceipt
           bill={selectedBill}
+          shopName={shopName}
           title="Bill receipt"
           description="Review or print this completed customer bill."
           onClose={() => setSelectedBill(null)}

@@ -4063,3 +4063,236 @@ select:focus {
   stroke-linecap: round;
   stroke-linejoin: round;
 }
+
+.topbar-user {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding-left: 12px;
+  border-left: 1px solid #1e293b;
+}
+
+.topbar-user-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  line-height: 1.25;
+}
+
+.topbar-user-meta strong {
+  color: #e2e8f0;
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.topbar-user-meta small {
+  color: #94a3b8;
+  font-size: 10px;
+}
+
+.button-logout {
+  min-height: 32px;
+  padding: 0 12px;
+  border: 1px solid #334155 !important;
+  background: #151f30 !important;
+  color: #e2e8f0 !important;
+  font-size: 11px !important;
+}
+
+.button-logout:hover {
+  border-color: #38bdf8 !important;
+  color: #38bdf8 !important;
+}
+
+.auth-shell {
+  min-height: 100vh;
+  padding: 28px 16px;
+  display: grid;
+  place-items: center;
+  background: radial-gradient(circle at top, rgba(56, 189, 248, 0.08), transparent 45%), #090d16;
+}
+
+.auth-card {
+  width: 100%;
+  max-width: 460px;
+  padding: 28px 28px 30px;
+  background: #111827 !important;
+  border: 1px solid #1e293b !important;
+  border-radius: 16px;
+  box-shadow: 0 24px 60px rgba(2, 6, 23, 0.55);
+}
+
+.auth-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 18px;
+}
+
+.auth-header .brand-copy strong {
+  color: #f8fafc !important;
+}
+
+.auth-header .brand-copy small {
+  color: #94a3b8 !important;
+}
+
+.auth-warning {
+  margin: 0 0 18px;
+}
+
+.auth-intro h1 {
+  margin: 0;
+  color: #f8fafc;
+  font-size: 24px;
+  letter-spacing: -0.5px;
+}
+
+.auth-intro p {
+  margin: 8px 0 20px;
+  color: #94a3b8;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.auth-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  padding: 4px;
+  border-radius: 10px;
+  background: #0b1120;
+  border: 1px solid #1e293b;
+  margin-bottom: 20px;
+}
+
+.auth-tab {
+  min-height: 38px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: #94a3b8;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 150ms ease, color 150ms ease;
+}
+
+.auth-tab.active {
+  background: #1e293b;
+  color: #38bdf8;
+}
+
+.auth-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.auth-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.auth-field span {
+  color: #cbd5e1;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.auth-field input {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 42px;
+  padding: 0 13px;
+  border: 1px solid #26354d;
+  border-radius: 9px;
+  background: #0b1120;
+  color: #f8fafc;
+  font: inherit;
+  font-size: 14px;
+}
+
+.auth-field input:focus {
+  outline: none;
+  border-color: #38bdf8;
+  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.2);
+}
+
+.auth-status,
+.auth-error {
+  margin: 2px 0 0;
+  text-align: left;
+}
+
+.auth-submit {
+  width: 100%;
+  min-height: 44px;
+  margin-top: 4px;
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.host-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+  margin-bottom: 22px;
+}
+
+.host-stat-card {
+  padding: 20px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.host-stat-card strong {
+  color: #f8fafc;
+  font-size: 28px;
+  line-height: 1.15;
+}
+
+.host-shops-panel {
+  overflow: hidden;
+}
+
+.host-status-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 650;
+}
+
+.host-status-pill.active {
+  color: #34d399;
+  background: rgba(16, 185, 129, 0.14);
+  border: 1px solid rgba(52, 211, 153, 0.35);
+}
+
+.host-status-pill.inactive {
+  color: #fda4af;
+  background: rgba(244, 63, 94, 0.14);
+  border: 1px solid rgba(251, 113, 133, 0.35);
+}
+
+.host-roadmap-note {
+  margin: 16px 0 0;
+  color: #94a3b8;
+  font-size: 12px;
+}
+
+@media (max-width: 760px) {
+  .host-stats-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .topbar-user-meta {
+    display: none;
+  }
+}

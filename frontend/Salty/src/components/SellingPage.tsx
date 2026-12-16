@@ -4,6 +4,7 @@ import type { Bill, StockItem, Worker } from '../types'
 import * as api from '../api'
 
 interface SellingPageProps {
+  shopName: string
   stock: StockItem[]
   workers: Worker[]
   bills: Bill[]
@@ -166,7 +167,7 @@ function downloadSalesReport(date: string, bills: Bill[]) {
   window.setTimeout(() => URL.revokeObjectURL(blobUrl), 1000)
 }
 
-export default function SellingPage({ stock, workers, bills, onRefresh }: SellingPageProps) {
+export default function SellingPage({ shopName, stock, workers, bills, onRefresh }: SellingPageProps) {
   const initialWorker = workers[0]?.id ?? ''
   const [defaultWorkerState, setDefaultWorkerId] = useState(initialWorker)
   const defaultWorkerId = workers.some((worker) => worker.id === defaultWorkerState)
@@ -617,6 +618,7 @@ export default function SellingPage({ stock, workers, bills, onRefresh }: Sellin
       {receipt && (
         <BillReceipt
           bill={receipt}
+          shopName={shopName}
           title={receiptTitle}
           description={receiptDescription}
           onClose={() => {

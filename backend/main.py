@@ -15,14 +15,27 @@ from sqlalchemy import func, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session, joinedload
 
+from auth import (
+    create_access_token,
+    get_current_shop,
+    hash_password,
+    require_host,
+    verify_password,
+)
 from database import Base, engine, get_database_type, get_db, run_safe_migrations
-from models import Bill, BillItem, StockItem, Worker
+from models import Bill, BillItem, ShopAccount, StockItem, Worker
 from schemas import (
     CATEGORIES,
+    AuthResponse,
     BillCreate,
     BillItemResponse,
     BillResponse,
+    HostOverviewResponse,
+    HostShopSummary,
     RestockRequest,
+    ShopLoginRequest,
+    ShopRegisterRequest,
+    ShopUserResponse,
     StockCreate,
     StockResponse,
     StockUpdate,
@@ -43,8 +56,33 @@ CATEGORY_PREFIXES = {
 }
 
 
+def ensure_host_account() -> None:
+    db = next(get_db())
+    try:
+        existing_host = (
+            db.query(ShopAccount)
+            .filter(ShopAccount.phone_number == "0768295010")
+            .first()
+        )
+        if existing_host is None:
+            db.add(
+                ShopAccount(
+                    shop_name="Salty Hosting Admin",
+                    owner_name="Charith Madhushanka",
+                    phone_number="0768295010",
+                    password_hash=hash_password("1234@pass"),
+                    role="host",
+                    is_active=True,
+                )
+            )
+            db.commit()
+    finally:
+        db.close()
+
+
 def initialize_database():
     Base.metadata.create_all(bind=engine)
+    ensure_host_account()
     run_safe_migrations(engine)
 
 
@@ -119,13 +157,134 @@ def api_health_check(db: Session = Depends(get_db)):
     return build_health_payload(db)
 
 
-def next_item_code(db: Session, category: str) -> str:
+@app.post("/api/auth/register", response_model=AuthResponse, status_code=status.HTTP_201_CREATED)
+def register_shop(payload: ShopRegisterRequest, db: Session = Depends(get_db)):
+    shop_name = payload.shop_name.strip()
+    owner_name = payload.owner_name.strip()
+    phone_number = payload.phone_number.strip()
+    if not shop_name or not owner_name or not phone_number or not payload.password.strip():
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Shop name, owner name, phone number, and password are required.",
+        )
+
+    existing = (
+        db.query(ShopAccount)
+        .filter(ShopAccount.phone_number == phone_number)
+        .first()
+    )
+    if existing is not None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Phone number is already registered",
+        )
+
+    shop = ShopAccount(
+        shop_name=shop_name,
+        owner_name=owner_name,
+        phone_number=phone_number,
+        password_hash=hash_password(payload.password),
+        role="owner",
+        is_active=True,
+    )
+    db.add(shop)
+    try:
+        db.commit()
+        db.refresh(shop)
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Phone number is already registered",
+        )
+    return AuthResponse(
+        access_token=create_access_token(shop),
+        user=ShopUserResponse.model_validate(shop),
+    )
+
+
+@app.post("/api/auth/login", response_model=AuthResponse)
+def login_shop(payload: ShopLoginRequest, db: Session = Depends(get_db)):
+    phone_number = payload.phone_number.strip()
+    shop = (
+        db.query(ShopAccount)
+        .filter(ShopAccount.phone_number == phone_number)
+        .first()
+    )
+    if shop is None or not verify_password(payload.password, shop.password_hash):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid phone number or password.",
+        )
+    if not shop.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This shop account is inactive.",
+        )
+    return AuthResponse(
+        access_token=create_access_token(shop),
+        user=ShopUserResponse.model_validate(shop),
+    )
+
+
+@app.get("/api/auth/me", response_model=ShopUserResponse)
+def get_me(current_shop: ShopAccount = Depends(get_current_shop)):
+    return current_shop
+
+
+@app.get("/api/host/overview", response_model=HostOverviewResponse)
+def get_host_overview(
+    _host: ShopAccount = Depends(require_host),
+    db: Session = Depends(get_db),
+):
+    owner_shops = (
+        db.query(ShopAccount)
+        .filter(ShopAccount.role == "owner")
+        .order_by(ShopAccount.id.desc())
+        .all()
+    )
+    stock_counts = dict(
+        db.query(StockItem.shop_id, func.count(StockItem.id))
+        .group_by(StockItem.shop_id)
+        .all()
+    )
+    bill_counts = dict(
+        db.query(Bill.shop_id, func.count(Bill.id))
+        .group_by(Bill.shop_id)
+        .all()
+    )
+    summaries = [
+        HostShopSummary(
+            id=shop.id,
+            shop_name=shop.shop_name,
+            owner_name=shop.owner_name,
+            phone_number=shop.phone_number,
+            created_at=shop.created_at,
+            is_active=shop.is_active,
+            stock_count=int(stock_counts.get(shop.id, 0)),
+            bill_count=int(bill_counts.get(shop.id, 0)),
+        )
+        for shop in owner_shops
+    ]
+    return HostOverviewResponse(
+        total_shops=len(owner_shops),
+        active_shops=sum(1 for shop in owner_shops if shop.is_active),
+        total_bills=db.query(Bill).count(),
+        shops=summaries,
+    )
+
+
+def next_item_code(db: Session, shop_id: int, category: str) -> str:
     prefix = CATEGORY_PREFIXES.get(category)
     if prefix is None:
         raise HTTPException(status_code=400, detail="Unknown stock category.")
     pattern = re.compile(rf"^{prefix}(\d+)$", re.IGNORECASE)
     highest = 0
-    codes = db.query(StockItem.code).filter(StockItem.category == category).all()
+    codes = (
+        db.query(StockItem.code)
+        .filter(StockItem.shop_id == shop_id, StockItem.category == category)
+        .all()
+    )
     for (code,) in codes:
         match = pattern.match(code)
         if match:
@@ -159,9 +318,9 @@ def serialize_bill(bill: Bill) -> BillResponse:
     )
 
 
-def next_bill_number(db: Session) -> str:
+def next_bill_number(db: Session, shop_id: int) -> str:
     highest = 1000
-    for (bill_number,) in db.query(Bill.bill_number).all():
+    for (bill_number,) in db.query(Bill.bill_number).filter(Bill.shop_id == shop_id).all():
         match = re.fullmatch(r"BILL-(\d+)", bill_number)
         if match:
             highest = max(highest, int(match.group(1)))
@@ -176,26 +335,43 @@ def bill_timestamp(bill: Bill) -> float:
 
 
 @app.get("/api/stock", response_model=List[StockResponse])
-def list_stock(db: Session = Depends(get_db)):
-    return db.query(StockItem).order_by(StockItem.code).all()
+def list_stock(
+    current_shop: ShopAccount = Depends(get_current_shop),
+    db: Session = Depends(get_db),
+):
+    return (
+        db.query(StockItem)
+        .filter(StockItem.shop_id == current_shop.id)
+        .order_by(StockItem.code)
+        .all()
+    )
 
 
 @app.get("/api/stock/next-code/{category}")
-def get_next_code(category: str, db: Session = Depends(get_db)):
+def get_next_code(
+    category: str,
+    current_shop: ShopAccount = Depends(get_current_shop),
+    db: Session = Depends(get_db),
+):
     if category not in CATEGORIES:
         raise HTTPException(status_code=400, detail="Unknown stock category.")
-    return {"code": next_item_code(db, category)}
+    return {"code": next_item_code(db, current_shop.id, category)}
 
 
 @app.post("/api/stock", response_model=StockResponse, status_code=status.HTTP_201_CREATED)
-def create_stock_item(payload: StockCreate, db: Session = Depends(get_db)):
+def create_stock_item(
+    payload: StockCreate,
+    current_shop: ShopAccount = Depends(get_current_shop),
+    db: Session = Depends(get_db),
+):
     if payload.category not in CATEGORIES:
         raise HTTPException(status_code=400, detail="Unknown stock category.")
     name = payload.name.strip()
     if not name:
         raise HTTPException(status_code=422, detail="Item name cannot be empty.")
     item = StockItem(
-        code=next_item_code(db, payload.category),
+        shop_id=current_shop.id,
+        code=next_item_code(db, current_shop.id, payload.category),
         category=payload.category,
         name=name,
         buying_price=payload.buying_price,
@@ -212,8 +388,17 @@ def create_stock_item(payload: StockCreate, db: Session = Depends(get_db)):
 
 
 @app.patch("/api/stock/{item_id}/restock", response_model=StockResponse)
-def restock_item(item_id: int, payload: RestockRequest, db: Session = Depends(get_db)):
-    item = db.query(StockItem).filter(StockItem.id == item_id).first()
+def restock_item(
+    item_id: int,
+    payload: RestockRequest,
+    current_shop: ShopAccount = Depends(get_current_shop),
+    db: Session = Depends(get_db),
+):
+    item = (
+        db.query(StockItem)
+        .filter(StockItem.id == item_id, StockItem.shop_id == current_shop.id)
+        .first()
+    )
     if item is None:
         raise HTTPException(status_code=404, detail="Stock item not found.")
     item.quantity += payload.quantity
@@ -223,8 +408,17 @@ def restock_item(item_id: int, payload: RestockRequest, db: Session = Depends(ge
 
 
 @app.patch("/api/stock/{item_id}", response_model=StockResponse)
-def update_stock_item(item_id: int, payload: StockUpdate, db: Session = Depends(get_db)):
-    item = db.query(StockItem).filter(StockItem.id == item_id).first()
+def update_stock_item(
+    item_id: int,
+    payload: StockUpdate,
+    current_shop: ShopAccount = Depends(get_current_shop),
+    db: Session = Depends(get_db),
+):
+    item = (
+        db.query(StockItem)
+        .filter(StockItem.id == item_id, StockItem.shop_id == current_shop.id)
+        .first()
+    )
     if item is None:
         raise HTTPException(status_code=404, detail="Stock item not found.")
     updates = payload.model_dump(exclude_unset=True)
@@ -240,8 +434,16 @@ def update_stock_item(item_id: int, payload: StockUpdate, db: Session = Depends(
 
 
 @app.delete("/api/stock/{item_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_stock_item(item_id: int, db: Session = Depends(get_db)):
-    item = db.query(StockItem).filter(StockItem.id == item_id).first()
+def delete_stock_item(
+    item_id: int,
+    current_shop: ShopAccount = Depends(get_current_shop),
+    db: Session = Depends(get_db),
+):
+    item = (
+        db.query(StockItem)
+        .filter(StockItem.id == item_id, StockItem.shop_id == current_shop.id)
+        .first()
+    )
     if item is None:
         raise HTTPException(status_code=404, detail="Stock item not found.")
     db.delete(item)
@@ -250,21 +452,39 @@ def delete_stock_item(item_id: int, db: Session = Depends(get_db)):
 
 
 @app.get("/api/workers", response_model=List[WorkerResponse])
-def list_workers(db: Session = Depends(get_db)):
-    return db.query(Worker).filter(Worker.is_active.is_(True)).order_by(Worker.id).all()
+def list_workers(
+    current_shop: ShopAccount = Depends(get_current_shop),
+    db: Session = Depends(get_db),
+):
+    return (
+        db.query(Worker)
+        .filter(Worker.shop_id == current_shop.id, Worker.is_active.is_(True))
+        .order_by(Worker.id)
+        .all()
+    )
 
 
 @app.post("/api/workers", response_model=WorkerResponse, status_code=status.HTTP_201_CREATED)
-def create_worker(payload: WorkerCreate, db: Session = Depends(get_db)):
+def create_worker(
+    payload: WorkerCreate,
+    current_shop: ShopAccount = Depends(get_current_shop),
+    db: Session = Depends(get_db),
+):
     name = payload.name.strip()
     if not name:
         raise HTTPException(status_code=422, detail="Worker name cannot be empty.")
-    duplicate = db.query(Worker).filter(
-        Worker.is_active.is_(True), func.lower(Worker.name) == name.lower()
-    ).first()
+    duplicate = (
+        db.query(Worker)
+        .filter(
+            Worker.shop_id == current_shop.id,
+            Worker.is_active.is_(True),
+            func.lower(Worker.name) == name.lower(),
+        )
+        .first()
+    )
     if duplicate:
         raise HTTPException(status_code=409, detail="An active worker with this name already exists.")
-    worker = Worker(name=name, is_active=True)
+    worker = Worker(shop_id=current_shop.id, name=name, is_active=True)
     db.add(worker)
     db.commit()
     db.refresh(worker)
@@ -272,18 +492,36 @@ def create_worker(payload: WorkerCreate, db: Session = Depends(get_db)):
 
 
 @app.put("/api/workers/{worker_id}", response_model=WorkerResponse)
-def update_worker(worker_id: int, payload: WorkerUpdate, db: Session = Depends(get_db)):
-    worker = db.query(Worker).filter(Worker.id == worker_id, Worker.is_active.is_(True)).first()
+def update_worker(
+    worker_id: int,
+    payload: WorkerUpdate,
+    current_shop: ShopAccount = Depends(get_current_shop),
+    db: Session = Depends(get_db),
+):
+    worker = (
+        db.query(Worker)
+        .filter(
+            Worker.id == worker_id,
+            Worker.shop_id == current_shop.id,
+            Worker.is_active.is_(True),
+        )
+        .first()
+    )
     if worker is None:
         raise HTTPException(status_code=404, detail="Active worker not found.")
     name = payload.name.strip()
     if not name:
         raise HTTPException(status_code=422, detail="Worker name cannot be empty.")
-    duplicate = db.query(Worker).filter(
-        Worker.id != worker_id,
-        Worker.is_active.is_(True),
-        func.lower(Worker.name) == name.lower(),
-    ).first()
+    duplicate = (
+        db.query(Worker)
+        .filter(
+            Worker.id != worker_id,
+            Worker.shop_id == current_shop.id,
+            Worker.is_active.is_(True),
+            func.lower(Worker.name) == name.lower(),
+        )
+        .first()
+    )
     if duplicate:
         raise HTTPException(status_code=409, detail="An active worker with this name already exists.")
     worker.name = name
@@ -293,8 +531,20 @@ def update_worker(worker_id: int, payload: WorkerUpdate, db: Session = Depends(g
 
 
 @app.delete("/api/workers/{worker_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_worker(worker_id: int, db: Session = Depends(get_db)):
-    worker = db.query(Worker).filter(Worker.id == worker_id, Worker.is_active.is_(True)).first()
+def delete_worker(
+    worker_id: int,
+    current_shop: ShopAccount = Depends(get_current_shop),
+    db: Session = Depends(get_db),
+):
+    worker = (
+        db.query(Worker)
+        .filter(
+            Worker.id == worker_id,
+            Worker.shop_id == current_shop.id,
+            Worker.is_active.is_(True),
+        )
+        .first()
+    )
     if worker is None:
         raise HTTPException(status_code=404, detail="Active worker not found.")
     worker.is_active = False
@@ -303,9 +553,13 @@ def delete_worker(worker_id: int, db: Session = Depends(get_db)):
 
 
 @app.get("/api/bills", response_model=List[BillResponse])
-def list_bills(db: Session = Depends(get_db)):
+def list_bills(
+    current_shop: ShopAccount = Depends(get_current_shop),
+    db: Session = Depends(get_db),
+):
     bills = (
         db.query(Bill)
+        .filter(Bill.shop_id == current_shop.id)
         .options(joinedload(Bill.items))
         .all()
     )
@@ -314,17 +568,34 @@ def list_bills(db: Session = Depends(get_db)):
 
 
 @app.post("/api/bills", response_model=BillResponse, status_code=status.HTTP_201_CREATED)
-def create_bill(payload: BillCreate, db: Session = Depends(get_db)):
+def create_bill(
+    payload: BillCreate,
+    current_shop: ShopAccount = Depends(get_current_shop),
+    db: Session = Depends(get_db),
+):
     try:
         requested: dict[int, int] = {}
         resolved = []
         for line in payload.items:
-            item = db.query(StockItem).filter(StockItem.code == line.item_code).first()
+            item = (
+                db.query(StockItem)
+                .filter(
+                    StockItem.code == line.item_code,
+                    StockItem.shop_id == current_shop.id,
+                )
+                .first()
+            )
             if item is None:
                 raise HTTPException(status_code=404, detail=f"Stock item {line.item_code} was not found.")
-            worker = db.query(Worker).filter(
-                Worker.id == line.worker_id, Worker.is_active.is_(True)
-            ).first()
+            worker = (
+                db.query(Worker)
+                .filter(
+                    Worker.id == line.worker_id,
+                    Worker.shop_id == current_shop.id,
+                    Worker.is_active.is_(True),
+                )
+                .first()
+            )
             if worker is None:
                 raise HTTPException(status_code=400, detail=f"Worker {line.worker_id} is not active.")
             requested[item.id] = requested.get(item.id, 0) + line.quantity
@@ -338,7 +609,8 @@ def create_bill(payload: BillCreate, db: Session = Depends(get_db)):
                 )
 
         bill = Bill(
-            bill_number=next_bill_number(db),
+            shop_id=current_shop.id,
+            bill_number=next_bill_number(db, current_shop.id),
             customer_name=payload.customer_name.strip(),
             created_at=datetime.now(timezone.utc).isoformat(),
             grand_total=round(
@@ -374,17 +646,47 @@ def create_bill(payload: BillCreate, db: Session = Depends(get_db)):
 
 
 @app.get("/api/backup/export")
-def export_database_backup(db: Session = Depends(get_db)):
+def export_database_backup(
+    current_shop: ShopAccount = Depends(get_current_shop),
+    db: Session = Depends(get_db),
+):
     now = datetime.now(timezone.utc)
     filename = f"salty-store-backup-{now.strftime('%Y-%m-%d')}.json"
-    stock_items = db.query(StockItem).order_by(StockItem.id).all()
-    workers = db.query(Worker).order_by(Worker.id).all()
-    bills = db.query(Bill).order_by(Bill.id).all()
-    bill_items = db.query(BillItem).order_by(BillItem.id).all()
+    stock_items = (
+        db.query(StockItem)
+        .filter(StockItem.shop_id == current_shop.id)
+        .order_by(StockItem.id)
+        .all()
+    )
+    workers = (
+        db.query(Worker)
+        .filter(Worker.shop_id == current_shop.id)
+        .order_by(Worker.id)
+        .all()
+    )
+    bills = (
+        db.query(Bill)
+        .filter(Bill.shop_id == current_shop.id)
+        .order_by(Bill.id)
+        .all()
+    )
+    bill_items = (
+        db.query(BillItem)
+        .join(Bill, BillItem.bill_id == Bill.id)
+        .filter(Bill.shop_id == current_shop.id)
+        .order_by(BillItem.id)
+        .all()
+    )
 
     payload = {
         "exported_at": now.isoformat(),
         "database_type": get_database_type(engine),
+        "shop": {
+            "id": current_shop.id,
+            "shop_name": current_shop.shop_name,
+            "owner_name": current_shop.owner_name,
+            "phone_number": current_shop.phone_number,
+        },
         "stock_items": [
             {
                 "id": item.id,

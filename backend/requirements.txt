@@ -3,3 +3,5 @@ uvicorn
 sqlalchemy
 pydantic
 psycopg[binary]>=3.1
+PyJWT
+bcrypt

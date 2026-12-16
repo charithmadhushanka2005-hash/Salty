@@ -1,4 +1,13 @@
-import type { Bill, BillLineItem, Category, StockItem, Worker } from './types'
+import type {
+  AuthResponse,
+  AuthUser,
+  Bill,
+  BillLineItem,
+  Category,
+  HostOverview,
+  StockItem,
+  Worker,
+} from './types'
 
 const API_BASE_URL = (
   import.meta.env.VITE_API_URL || 'http://localhost:8000/api'
@@ -6,6 +15,8 @@ const API_BASE_URL = (
 
 export const WAKE_UP_STATUS_MESSAGE =
   'Connecting to server (may take ~30s if waking up)...'
+export const AUTH_TOKEN_STORAGE_KEY = 'salty_auth_token'
+export const AUTH_USER_STORAGE_KEY = 'salty_auth_user'
 
 const MAX_GET_RETRIES = 3
 const RETRY_DELAYS_MS = [3000, 6000, 10000]
@@ -14,11 +25,63 @@ const SLOW_REQUEST_THRESHOLD_MS = 1500
 const RETRYABLE_STATUS_CODES = new Set([502, 503, 504])
 
 type StatusListener = (status: string) => void
+type UnauthorizedListener = () => void
 
 const statusListeners = new Set<StatusListener>()
+const unauthorizedListeners = new Set<UnauthorizedListener>()
 const wakingRequestIds = new Set<number>()
 let nextRequestId = 0
 let currentStatus = ''
+
+export function getStoredAuthToken(): string | null {
+  try {
+    return window.localStorage.getItem(AUTH_TOKEN_STORAGE_KEY)
+  } catch {
+    return null
+  }
+}
+
+export function getStoredAuthUser(): AuthUser | null {
+  try {
+    const raw = window.localStorage.getItem(AUTH_USER_STORAGE_KEY)
+    if (!raw) return null
+    return JSON.parse(raw) as AuthUser
+  } catch {
+    return null
+  }
+}
+
+export function saveAuthSession(auth: AuthResponse): void {
+  try {
+    window.localStorage.setItem(AUTH_TOKEN_STORAGE_KEY, auth.access_token)
+    window.localStorage.setItem(AUTH_USER_STORAGE_KEY, JSON.stringify(auth.user))
+  } catch {
+    // Ignore storage errors in restricted environments.
+  }
+}
+
+export function clearAuthSession(): void {
+  try {
+    window.localStorage.removeItem(AUTH_TOKEN_STORAGE_KEY)
+    window.localStorage.removeItem(AUTH_USER_STORAGE_KEY)
+  } catch {
+    // Ignore storage errors in restricted environments.
+  }
+}
+
+export function subscribeUnauthorized(listener: UnauthorizedListener): () => void {
+  unauthorizedListeners.add(listener)
+  return () => {
+    unauthorizedListeners.delete(listener)
+  }
+}
+
+function notifyUnauthorized(): void {
+  clearAuthSession()
+  for (const listener of unauthorizedListeners) {
+    listener()
+  }
+}
 
 function publishStatus() {
   const nextStatus = wakingRequestIds.size > 0 ? WAKE_UP_STATUS_MESSAGE : ''
@@ -140,10 +203,12 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   try {
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
       try {
+        const token = getStoredAuthToken()
         const response = await fetchWithTimeout(`${API_BASE_URL}${path}`, {
           ...init,
           headers: {
             'Content-Type': 'application/json',
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
             ...init?.headers,
           },
         })
@@ -151,6 +216,13 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
         if (!response.ok) {
           if (canRetry && RETRYABLE_STATUS_CODES.has(response.status) && attempt < maxAttempts - 1) {
             throw new RetryableRequestError(`Server unavailable (${response.status}).`)
+          }
+          if (
+            response.status === 401 &&
+            !path.startsWith('/auth/login') &&
+            !path.startsWith('/auth/register')
+          ) {
+            notifyUnauthorized()
           }
           const body = await response.json().catch(() => null) as ApiErrorResponse | null
           const detail = body?.detail
@@ -311,12 +383,49 @@ export async function createBill(customerName: string, items: SaleRequest[]): Pr
   return mapBill(bill)
 }
 
+export async function loginShop(input: {
+  phone_number: string
+  password: string
+}): Promise<AuthResponse> {
+  return request<AuthResponse>('/auth/login', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  })
+}
+
+export async function registerShop(input: {
+  shop_name: string
+  owner_name: string
+  phone_number: string
+  password: string
+}): Promise<AuthResponse> {
+  return request<AuthResponse>('/auth/register', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  })
+}
+
+export async function getCurrentUser(): Promise<AuthUser> {
+  return request<AuthUser>('/auth/me')
+}
+
+export async function getHostOverview(): Promise<HostOverview> {
+  return request<HostOverview>('/host/overview')
+}
+
 export async function getHealth(): Promise<HealthStatus> {
   return request<HealthStatus>('/health')
 }
 
 export async function downloadDatabaseBackup(): Promise<string> {
-  const response = await fetchWithTimeout(`${API_BASE_URL}/backup/export`)
+  const token = getStoredAuthToken()
+  const response = await fetchWithTimeout(`${API_BASE_URL}/backup/export`, {
+    headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+  })
+  if (response.status === 401) {
+    notifyUnauthorized()
+    throw new Error('Authentication required. Please log in.')
+  }
   if (!response.ok) {
     throw new Error(`Backup download failed (${response.status}).`)
   }

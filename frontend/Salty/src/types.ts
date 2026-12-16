@@ -47,3 +47,37 @@ export interface Bill {
   items: BillLineItem[]
   grandTotal: number
 }
+
+export type UserRole = 'owner' | 'host'
+
+export interface AuthUser {
+  id: number
+  shop_name: string
+  owner_name: string
+  phone_number: string
+  role: UserRole | string
+}
+
+export interface AuthResponse {
+  access_token: string
+  token_type: string
+  user: AuthUser
+}
+
+export interface HostShopSummary {
+  id: number
+  shop_name: string
+  owner_name: string
+  phone_number: string
+  created_at: string
+  is_active: boolean
+  stock_count: number
+  bill_count: number
+}
+
+export interface HostOverview {
+  total_shops: number
+  active_shops: number
+  total_bills: number
+  shops: HostShopSummary[]
+}

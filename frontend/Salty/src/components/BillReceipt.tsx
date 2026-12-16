@@ -2,6 +2,7 @@ import type { Bill } from '../types'
 
 interface BillReceiptProps {
   bill: Bill
+  shopName?: string
   title: string
   description: string
   onClose: () => void
@@ -15,7 +16,8 @@ function formatMoney(value: number) {
   }).format(value)
 }
 
-export default function BillReceipt({ bill, title, description, onClose }: BillReceiptProps) {
+export default function BillReceipt({ bill, shopName, title, description, onClose }: BillReceiptProps) {
+  const receiptBrand = shopName?.trim() || 'SALTY'
   return (
     <div className="modal-backdrop" role="presentation" onMouseDown={(event) => {
       if (event.target === event.currentTarget) onClose()
@@ -33,8 +35,8 @@ export default function BillReceipt({ bill, title, description, onClose }: BillR
         </div>
         <div className="receipt-paper" id="printable-receipt">
           <div className="receipt-brand">
-            <div className="brand-mark">S</div>
-            <strong>SALTY</strong>
+            <div className="brand-mark">{receiptBrand.slice(0, 1).toUpperCase()}</div>
+            <strong>{receiptBrand.toUpperCase()}</strong>
             <span>READY-MADE CLOTHING</span>
           </div>
           <div className="receipt-title"><h2>CUSTOMER RECEIPT</h2><span>{bill.billNumber}</span></div>

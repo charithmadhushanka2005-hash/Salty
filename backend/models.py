@@ -1,39 +1,99 @@
-from datetime import datetime
+from datetime import datetime, timezone
 
-from sqlalchemy import Boolean, Column, DateTime, Float, ForeignKey, Integer, String
+from sqlalchemy import (
+    Boolean,
+    Column,
+    DateTime,
+    Float,
+    ForeignKey,
+    Integer,
+    String,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import relationship
 
 from database import Base
 
 
-class StockItem(Base):
-    __tablename__ = "stock_items"
+class ShopAccount(Base):
+    __tablename__ = "shops"
 
     id = Column(Integer, primary_key=True, index=True)
-    code = Column(String(50), unique=True, nullable=False, index=True)
+    shop_name = Column(String(150), nullable=False)
+    owner_name = Column(String(150), nullable=False)
+    phone_number = Column(String(30), unique=True, nullable=False, index=True)
+    password_hash = Column(String(255), nullable=False)
+    role = Column(String(20), nullable=False, default="owner")
+    is_active = Column(Boolean, nullable=False, default=True)
+    created_at = Column(
+        String(100),
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc).isoformat(),
+    )
+
+    stock_items = relationship("StockItem", back_populates="shop", cascade="all, delete-orphan")
+    workers = relationship("Worker", back_populates="shop", cascade="all, delete-orphan")
+    bills = relationship("Bill", back_populates="shop", cascade="all, delete-orphan")
+
+
+class StockItem(Base):
+    __tablename__ = "stock_items"
+    __table_args__ = (
+        UniqueConstraint("shop_id", "code", name="uq_shop_item_code"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    shop_id = Column(
+        Integer,
+        ForeignKey("shops.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    code = Column(String(50), nullable=False, index=True)
     name = Column(String(255), nullable=False)
     category = Column(String(100), nullable=False)
     buying_price = Column(Float, nullable=False)
     quantity = Column(Integer, nullable=False, default=0)
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
 
+    shop = relationship("ShopAccount", back_populates="stock_items")
+
 
 class Worker(Base):
     __tablename__ = "workers"
 
     id = Column(Integer, primary_key=True, index=True)
+    shop_id = Column(
+        Integer,
+        ForeignKey("shops.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
     name = Column(String(150), nullable=False)
     is_active = Column(Boolean, nullable=False, default=True)
+
+    shop = relationship("ShopAccount", back_populates="workers")
 
 
 class Bill(Base):
     __tablename__ = "bills"
+    __table_args__ = (
+        UniqueConstraint("shop_id", "bill_number", name="uq_shop_bill_number"),
+    )
 
     id = Column(Integer, primary_key=True, index=True)
-    bill_number = Column(String(100), unique=True, nullable=False, index=True)
+    shop_id = Column(
+        Integer,
+        ForeignKey("shops.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    bill_number = Column(String(100), nullable=False, index=True)
     customer_name = Column(String(255), nullable=False, default="")
     created_at = Column(String(100), nullable=False)
     grand_total = Column(Float, nullable=False)
+
+    shop = relationship("ShopAccount", back_populates="bills")
     items = relationship(
         "BillItem",
         back_populates="bill",

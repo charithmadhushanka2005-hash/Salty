@@ -91,3 +91,49 @@ class BillResponse(BaseModel):
     created_at: str
     grand_total: float
     items: List[BillItemResponse]
+
+
+class ShopRegisterRequest(BaseModel):
+    shop_name: str = Field(min_length=1, max_length=150)
+    owner_name: str = Field(min_length=1, max_length=150)
+    phone_number: str = Field(min_length=1, max_length=30)
+    password: str = Field(min_length=4, max_length=128)
+
+
+class ShopLoginRequest(BaseModel):
+    phone_number: str = Field(min_length=1, max_length=30)
+    password: str = Field(min_length=1, max_length=128)
+
+
+class ShopUserResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    shop_name: str
+    owner_name: str
+    phone_number: str
+    role: str
+
+
+class AuthResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    user: ShopUserResponse
+
+
+class HostShopSummary(BaseModel):
+    id: int
+    shop_name: str
+    owner_name: str
+    phone_number: str
+    created_at: str
+    is_active: bool
+    stock_count: int
+    bill_count: int
+
+
+class HostOverviewResponse(BaseModel):
+    total_shops: int
+    active_shops: int
+    total_bills: int
+    shops: List[HostShopSummary]
