@@ -79,12 +79,6 @@ function App() {
     await refreshData()
   }
 
-  async function loadSampleHistory() {
-    const count = await api.seedSampleBills()
-    await refreshData()
-    return count
-  }
-
   return (
     <div className="app-shell">
       <header className="topbar">
@@ -158,7 +152,7 @@ function App() {
               </div>
             )}
             {(connectionStatus || syncing) && (
-              <p className="sample-history-message" role="status">
+              <p className="status-message" role="status">
                 {connectionStatus || 'Syncing with the shop database…'}
               </p>
             )}
@@ -172,7 +166,6 @@ function App() {
               <DashboardPage
                 bills={bills}
                 workers={workers}
-                onLoadSampleHistory={loadSampleHistory}
               />
             )}
             {page === 'Workers Information' && (

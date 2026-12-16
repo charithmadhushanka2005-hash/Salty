@@ -49,12 +49,16 @@ function delay(ms: number): Promise<void> {
 
 async function fetchWithTimeout(url: string, init?: RequestInit): Promise<Response> {
   if (init?.signal) {
-    return fetch(url, init)
+    return fetch(url, {
+      cache: 'no-store',
+      ...init,
+    })
   }
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS)
   try {
     return await fetch(url, {
+      cache: 'no-store',
       ...init,
       signal: controller.signal,
     })
@@ -305,11 +309,6 @@ export async function createBill(customerName: string, items: SaleRequest[]): Pr
     }),
   })
   return mapBill(bill)
-}
-
-export async function seedSampleBills(): Promise<number> {
-  const result = await request<{ bills_added: number }>('/bills/seed-sample', { method: 'POST' })
-  return result.bills_added
 }
 
 export async function getHealth(): Promise<HealthStatus> {

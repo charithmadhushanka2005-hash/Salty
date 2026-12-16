@@ -184,7 +184,7 @@ export default function StockQuantityPage({
             <input
               value={name}
               onChange={(event) => setName(event.target.value)}
-              placeholder="e.g. Classic cotton shirt"
+              placeholder="e.g., Cotton Shirt"
               required
             />
           </label>
@@ -220,7 +220,7 @@ export default function StockQuantityPage({
             {saving ? 'Saving...' : 'Add item'}
           </button>
         </form>
-        {saving && <p className="sample-history-message" role="status">Saving stock changes...</p>}
+        {saving && <p className="status-message" role="status">Saving stock changes...</p>}
         {formError && <p className="form-error" role="alert">{formError}</p>}
       </section>
 

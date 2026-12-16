@@ -2,7 +2,7 @@ import math
 import os
 import re
 from contextlib import asynccontextmanager
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import List
 
@@ -16,7 +16,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session, joinedload
 
 from database import Base, engine, get_database_type, get_db, run_safe_migrations
-from models import AppSetting, Bill, BillItem, StockItem, Worker
+from models import Bill, BillItem, StockItem, Worker
 from schemas import (
     CATEGORIES,
     BillCreate,
@@ -46,50 +46,6 @@ CATEGORY_PREFIXES = {
 def initialize_database():
     Base.metadata.create_all(bind=engine)
     run_safe_migrations(engine)
-    if os.getenv("DISABLE_AUTO_SEED", "").strip().lower() in {"1", "true", "yes", "on"}:
-        return
-    db = next(get_db())
-    try:
-        seed_marker = db.query(AppSetting).filter_by(key="initial_sample_seed_complete").first()
-        if seed_marker is None:
-            fresh_database = (
-                db.query(Worker).count() == 0
-                and db.query(StockItem).count() == 0
-                and db.query(Bill).count() == 0
-            )
-            if fresh_database:
-                db.add_all(
-                    [Worker(name=name) for name in ("Kasun", "Nimali", "Tharindu")]
-                )
-                examples = (
-                    ("Shirts", "Oxford cotton shirt", 1800, 18),
-                    ("Denims", "Classic straight denim", 3400, 12),
-                    ("Trousers", "Tailored work trousers", 2600, 8),
-                    ("Shorts", "Everyday chino shorts", 1400, 10),
-                    ("Sarongs", "Traditional cotton sarong", 1200, 9),
-                    ("Underwear", "Cotton comfort brief", 450, 20),
-                    ("Others", "Cotton handkerchief", 250, 24),
-                )
-                for category, name, buying_price, quantity in examples:
-                    code = f"{CATEGORY_PREFIXES[category]}001"
-                    db.add(
-                        StockItem(
-                            code=code,
-                            name=name,
-                            category=category,
-                            buying_price=buying_price,
-                            quantity=quantity,
-                        )
-                    )
-            db.add(
-                AppSetting(
-                    key="initial_sample_seed_complete",
-                    value="true",
-                )
-            )
-        db.commit()
-    finally:
-        db.close()
 
 
 @asynccontextmanager
@@ -122,6 +78,15 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def disable_api_caching(request: Request, call_next):
+    response = await call_next(request)
+    if request.url.path == "/api" or request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
+        response.headers["Pragma"] = "no-cache"
+    return response
 
 
 def build_health_payload(db: Session) -> dict:
@@ -406,58 +371,6 @@ def create_bill(payload: BillCreate, db: Session = Depends(get_db)):
     except Exception:
         db.rollback()
         raise
-
-
-@app.post("/api/bills/seed-sample")
-def seed_sample_bills(db: Session = Depends(get_db)):
-    stock = db.query(StockItem).order_by(StockItem.id).all()
-    workers = db.query(Worker).filter(Worker.is_active.is_(True)).order_by(Worker.id).all()
-    if not stock or not workers:
-        raise HTTPException(status_code=400, detail="Add stock items and an active worker before seeding sales.")
-
-    now = datetime.now().astimezone()
-    schedule = [
-        now.replace(hour=max(9, now.hour - 2), minute=10, second=0, microsecond=0),
-        now.replace(hour=max(10, now.hour - 1), minute=35, second=0, microsecond=0),
-        now.replace(hour=now.hour, minute=0, second=0, microsecond=0),
-        now - timedelta(days=max(1, now.day - 5)),
-        now - timedelta(days=max(1, now.day - 10)),
-    ]
-    for month in range(1, now.month):
-        schedule.append(
-            datetime(now.year, month, 12, 12, 15, tzinfo=now.tzinfo)
-        )
-
-    bills_added = 0
-    for index, created_at in enumerate(schedule):
-        chosen = stock[index % len(stock)]
-        quantity = (index % 2) + 1
-        worker = workers[index % len(workers)]
-        selling_price = round(chosen.buying_price * (1.4 + (index % 3) * 0.1), 2)
-        bill = Bill(
-            bill_number=next_bill_number(db),
-            customer_name=f"Sample customer {index + 1}",
-            created_at=created_at.astimezone(timezone.utc).isoformat(),
-            grand_total=round(selling_price * quantity, 2),
-        )
-        bill.items.append(
-            BillItem(
-                stock_item_id=chosen.id,
-                item_code=chosen.code,
-                item_name=chosen.name,
-                category=chosen.category,
-                quantity=quantity,
-                buying_price=chosen.buying_price,
-                selling_price=selling_price,
-                worker_id=worker.id,
-                worker_name=worker.name,
-            )
-        )
-        db.add(bill)
-        db.flush()
-        bills_added += 1
-    db.commit()
-    return {"bills_added": bills_added}
 
 
 @app.get("/api/backup/export")

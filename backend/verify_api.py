@@ -81,10 +81,11 @@ class BackendApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 201, response.text)
         return response.json()
 
-    def test_startup_seeds_all_categories_and_workers(self):
-        self.assertEqual(self.startup_stock_count, 7)
-        self.assertEqual(self.startup_worker_count, 3)
+    def test_startup_starts_with_empty_database(self):
+        self.assertEqual(self.startup_stock_count, 0)
+        self.assertEqual(self.startup_worker_count, 0)
         self.assertEqual(self.client.get("/health").json(), {"status": "ok"})
+        self.assertEqual(self.client.post("/api/bills/seed-sample").status_code, 404)
 
     def test_sequential_codes_cover_categories_and_survive_earlier_deletion(self):
         cases = (
@@ -399,12 +400,24 @@ class BackendApiTests(unittest.TestCase):
         self.assertEqual(inactive_worker_sale.status_code, 400)
         self.assertEqual(self.client.delete(f"/api/workers/{worker['id']}").status_code, 404)
 
-    def test_sample_bills_and_stock_delete_endpoint(self):
-        self.create_worker()
-        item = self.create_stock()
-        sample_result = self.client.post("/api/bills/seed-sample")
-        self.assertEqual(sample_result.status_code, 200, sample_result.text)
-        self.assertGreater(sample_result.json()["bills_added"], 0)
+    def test_bills_order_and_stock_delete_endpoint(self):
+        worker = self.create_worker()
+        item = self.create_stock(quantity=5)
+        for price in (1400, 1600):
+            sale = self.client.post(
+                "/api/bills",
+                json={
+                    "items": [
+                        {
+                            "item_code": item["code"],
+                            "quantity": 1,
+                            "selling_price": price,
+                            "worker_id": worker["id"],
+                        }
+                    ]
+                },
+            )
+            self.assertEqual(sale.status_code, 201, sale.text)
         bills = self.client.get("/api/bills").json()
         timestamps = [bill["created_at"] for bill in bills]
         self.assertEqual(
@@ -469,7 +482,6 @@ class BackendApiTests(unittest.TestCase):
         self.assertEqual(self.client.get("/api/bills").json(), [])
         workers = self.client.get("/api/workers").json()
         self.assertEqual([entry["id"] for entry in workers], [worker["id"]])
-        self.assertEqual(self.client.post("/api/bills/seed-sample").status_code, 400)
         with self.test_sessions() as db:
             db.query(Worker).delete(synchronize_session=False)
             db.commit()
@@ -520,25 +532,15 @@ class BackendApiTests(unittest.TestCase):
         self.assertEqual(len(backup_data["bill_items"]), 1)
         self.assertEqual(backup_data["stock_items"][0]["code"], item["code"])
 
-    def test_disable_auto_seed_and_safe_migrations_preserve_data(self):
-        import os
+    def test_safe_migrations_and_api_no_cache_headers(self):
         from sqlalchemy import inspect
 
-        with self.test_sessions() as db:
-            db.query(main.AppSetting).delete(synchronize_session=False)
-            db.commit()
-
-        prev_env = os.environ.get("DISABLE_AUTO_SEED")
-        os.environ["DISABLE_AUTO_SEED"] = "true"
-        try:
-            main.initialize_database()
-            self.assertEqual(self.client.get("/api/stock").json(), [])
-            self.assertEqual(self.client.get("/api/workers").json(), [])
-        finally:
-            if prev_env is None:
-                os.environ.pop("DISABLE_AUTO_SEED", None)
-            else:
-                os.environ["DISABLE_AUTO_SEED"] = prev_env
+        health = self.client.get("/api/health")
+        self.assertEqual(
+            health.headers.get("cache-control"),
+            "no-store, no-cache, must-revalidate",
+        )
+        self.assertEqual(health.headers.get("pragma"), "no-cache")
 
         prev_migrations = database.SAFE_COLUMN_MIGRATIONS
         database.SAFE_COLUMN_MIGRATIONS = (

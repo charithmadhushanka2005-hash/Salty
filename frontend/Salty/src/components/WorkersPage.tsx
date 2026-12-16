@@ -134,7 +134,7 @@ export default function WorkersPage({
           <strong>{workers.length}</strong>
         </div>
       </div>
-      {savingWorker && <p className="sample-history-message" role="status">Saving worker changes...</p>}
+      {savingWorker && <p className="status-message" role="status">Saving worker changes...</p>}
 
       <section className="panel worker-add-panel">
         <div className="section-title">

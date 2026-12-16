@@ -8,7 +8,6 @@ type Perspective = 'daily' | 'monthly' | 'yearly'
 interface DashboardPageProps {
   bills: Bill[]
   workers: Worker[]
-  onLoadSampleHistory: () => Promise<number>
 }
 
 interface Totals {
@@ -302,15 +301,14 @@ function SalesChart({ points, perspective }: { points: ChartPoint[]; perspective
   )
 }
 
-export default function DashboardPage({ bills, workers, onLoadSampleHistory }: DashboardPageProps) {
+export default function DashboardPage({ bills, workers }: DashboardPageProps) {
   const [initialDate] = useState(() => new Date())
   const [perspective, setPerspective] = useState<Perspective>('daily')
   const [selectedDate, setSelectedDate] = useState(() => localDateKey(initialDate))
   const [selectedMonth, setSelectedMonth] = useState(() => localMonthKey(initialDate))
   const [selectedYear, setSelectedYear] = useState(() => String(initialDate.getFullYear()))
   const [selectedBill, setSelectedBill] = useState<Bill | null>(null)
-  const [sampleMessage, setSampleMessage] = useState('')
-  const [loadingSamples, setLoadingSamples] = useState(false)
+  const [backupMessage, setBackupMessage] = useState('')
   const [downloadingBackup, setDownloadingBackup] = useState(false)
   const today = localDateKey(initialDate)
   const activeDate = validDateKey(selectedDate) ? selectedDate : today
@@ -425,27 +423,13 @@ export default function DashboardPage({ bills, workers, onLoadSampleHistory }: D
       ? 'Sales by day'
       : 'Sales by month'
 
-  async function loadSamples() {
-    setLoadingSamples(true)
-    try {
-      const loadedCount = await onLoadSampleHistory()
-      setSampleMessage(loadedCount > 0
-        ? `${loadedCount} sample bills added across this year.`
-        : 'No sample bills could be added. Check that stock is available.')
-    } catch (error) {
-      setSampleMessage(error instanceof Error ? error.message : 'Could not load sample sales history.')
-    } finally {
-      setLoadingSamples(false)
-    }
-  }
-
   async function handleDownloadBackup() {
     setDownloadingBackup(true)
     try {
       const filename = await api.downloadDatabaseBackup()
-      setSampleMessage(`Full database backup downloaded (${filename}).`)
+      setBackupMessage(`Full database backup downloaded (${filename}).`)
     } catch (error) {
-      setSampleMessage(error instanceof Error ? error.message : 'Could not download database backup.')
+      setBackupMessage(error instanceof Error ? error.message : 'Could not download database backup.')
     } finally {
       setDownloadingBackup(false)
     }
@@ -464,13 +448,9 @@ export default function DashboardPage({ bills, workers, onLoadSampleHistory }: D
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0-4-4m4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" /></svg>
             {downloadingBackup ? 'Downloading backup...' : 'Download Full Backup'}
           </button>
-          <button type="button" className="button button-sample-history" onClick={loadSamples} disabled={loadingSamples}>
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v3m0 12v3M3 12h3m12 0h3M5.6 5.6l2.1 2.1m8.6 8.6 2.1 2.1m0-12.8-2.1 2.1m-8.6 8.6-2.1 2.1M8 12a4 4 0 1 0 8 0 4 4 0 0 0-8 0Z" /></svg>
-            {loadingSamples ? 'Loading sample history...' : 'Load sample sales history'}
-          </button>
         </div>
       </div>
-      {sampleMessage && <p className="sample-history-message" role="status">{sampleMessage}</p>}
+      {backupMessage && <p className="status-message" role="status">{backupMessage}</p>}
 
       <section className="panel period-panel">
         <div className="period-tabs" role="tablist" aria-label="Dashboard time perspective">

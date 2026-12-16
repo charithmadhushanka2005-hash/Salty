@@ -3,7 +3,7 @@ import argparse
 from sqlalchemy.orm import Session
 
 from database import Base, DATABASE_URL, create_db_engine
-from models import AppSetting, Bill, BillItem, StockItem
+from models import Bill, BillItem, StockItem
 
 
 CONFIRMATION_PHRASE = "RESET STORE DATA"
@@ -17,16 +17,6 @@ def reset_database(database_url: str = DATABASE_URL) -> tuple[int, int]:
             bill_items_deleted = db.query(BillItem).delete(synchronize_session=False)
             bills_deleted = db.query(Bill).delete(synchronize_session=False)
             stock_items_deleted = db.query(StockItem).delete(synchronize_session=False)
-            seed_marker = db.query(AppSetting).filter_by(
-                key="initial_sample_seed_complete"
-            ).first()
-            if seed_marker is None:
-                db.add(
-                    AppSetting(
-                        key="initial_sample_seed_complete",
-                        value="true",
-                    )
-                )
             db.commit()
             return bills_deleted + bill_items_deleted, stock_items_deleted
     finally:
