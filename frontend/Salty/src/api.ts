@@ -10,7 +10,8 @@ import type {
 } from './types'
 
 const API_BASE_URL = (
-  import.meta.env.VITE_API_URL || 'http://localhost:8000/api'
+  import.meta.env.VITE_API_URL ||
+  (import.meta.env.PROD ? '/api' : 'http://localhost:8000/api')
 ).replace(/\/+$/, '')
 
 export const WAKE_UP_STATUS_MESSAGE =
@@ -20,7 +21,7 @@ export const AUTH_USER_STORAGE_KEY = 'salty_auth_user'
 
 const MAX_GET_RETRIES = 3
 const RETRY_DELAYS_MS = [3000, 6000, 10000]
-const REQUEST_TIMEOUT_MS = 20000
+const REQUEST_TIMEOUT_MS = 10000
 const SLOW_REQUEST_THRESHOLD_MS = 1500
 const RETRYABLE_STATUS_CODES = new Set([502, 503, 504])
 
