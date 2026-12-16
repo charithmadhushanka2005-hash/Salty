@@ -2,11 +2,21 @@ import { useMemo, useState, type FormEvent } from 'react'
 import type { Bill, Worker } from '../types'
 
 interface WorkersPageProps {
+  shopName: string
+  ownerName: string
+  shopPhoneNumber: string
   workers: Worker[]
   bills: Bill[]
   onAddWorker: (name: string) => Promise<void>
   onEditWorker: (id: string, name: string) => Promise<void>
   onDeleteWorker: (id: string) => Promise<void>
+}
+
+function localDateKey(date: Date) {
+  const year = date.getFullYear()
+  const month = String(date.getMonth() + 1).padStart(2, '0')
+  const day = String(date.getDate()).padStart(2, '0')
+  return `${year}-${month}-${day}`
 }
 
 function formatMoney(value: number) {
@@ -18,6 +28,9 @@ function formatMoney(value: number) {
 }
 
 export default function WorkersPage({
+  shopName,
+  ownerName,
+  shopPhoneNumber,
   workers,
   bills,
   onAddWorker,
@@ -30,14 +43,19 @@ export default function WorkersPage({
   const [editingName, setEditingName] = useState('')
   const [editError, setEditError] = useState('')
   const [savingWorker, setSavingWorker] = useState(false)
+  const [pdfError, setPdfError] = useState('')
 
   const workerSales = useMemo(() => {
-    const totals = new Map(workers.map((worker) => [worker.id, { quantity: 0, income: 0 }]))
+    const totals = new Map(workers.map((worker) => [
+      worker.id,
+      { quantity: 0, income: 0, billsHandled: 0 },
+    ]))
     const workersById = new Map(workers.map((worker) => [worker.id, worker]))
     const workersByName = new Map(
       workers.map((worker) => [worker.name.trim().toLowerCase(), worker]),
     )
     for (const bill of bills) {
+      const workerIdsInBill = new Set<string>()
       for (const item of bill.items) {
         const worker = item.workerId
           ? workersById.get(item.workerId)
@@ -46,10 +64,51 @@ export default function WorkersPage({
         const total = totals.get(worker.id)!
         total.quantity += item.quantity
         total.income += item.sellingPrice * item.quantity
+        workerIdsInBill.add(worker.id)
+      }
+      for (const workerId of workerIdsInBill) {
+        const total = totals.get(workerId)
+        if (total) total.billsHandled += 1
       }
     }
     return totals
   }, [bills, workers])
+
+  async function downloadWorkersPdf() {
+    try {
+      const { generateBrandedPdf } = await import('../utils/pdfExport')
+      generateBrandedPdf({
+        shopName,
+        ownerName,
+        shopPhoneNumber,
+        reportTitle: 'Workers Directory',
+        filename: `${shopName}-Workers-List-${localDateKey(new Date())}`,
+        summaryCards: [
+          { label: 'Total Workers', value: String(workers.length) },
+          {
+            label: 'Bills Handled',
+            value: String([...workerSales.values()].reduce((total, worker) => total + worker.billsHandled, 0)),
+          },
+        ],
+        sections: [{
+          title: 'Workers Directory',
+          columns: [
+            { key: 'name', header: 'Worker Name' },
+            { key: 'details', header: 'Phone / Details' },
+            { key: 'billsHandled', header: 'Bills Handled', align: 'right' },
+          ],
+          rows: workers.map((worker) => ({
+            name: worker.name,
+            details: 'Not recorded',
+            billsHandled: workerSales.get(worker.id)?.billsHandled ?? 0,
+          })),
+        }],
+      })
+      setPdfError('')
+    } catch (error) {
+      setPdfError(error instanceof Error ? error.message : 'Could not generate the workers PDF.')
+    }
+  }
 
   async function addWorker(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -135,7 +194,11 @@ export default function WorkersPage({
           <span className="stat-label">Active workers</span>
           <strong>{workers.length}</strong>
         </div>
+        <button type="button" className="button button-backup" onClick={downloadWorkersPdf}>
+          Download Workers PDF
+        </button>
       </div>
+      {pdfError && <p className="form-error" role="alert">{pdfError}</p>}
       {savingWorker && <p className="status-message" role="status">Saving worker changes...</p>}
 
       <section className="panel worker-add-panel">

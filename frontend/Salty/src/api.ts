@@ -460,36 +460,6 @@ export async function getHealth(): Promise<HealthStatus> {
   return apiFetch<HealthStatus>('/health')
 }
 
-export async function downloadDatabaseBackup(): Promise<string> {
-  const token = getStoredAuthToken()
-  const response = await fetchApiResponse('/backup/export', {
-    headers: token ? { Authorization: `Bearer ${token}` } : undefined,
-  })
-  if (response.status === 401) {
-    throw new Error('Authentication required. Please log in.')
-  }
-  if (!response.ok) {
-    throw new Error(`Backup download failed (${response.status}).`)
-  }
-  const disposition = response.headers.get('content-disposition') || ''
-  const match = /filename="?([^"]+)"?/i.exec(disposition)
-  const today = new Date().toISOString().slice(0, 10)
-  const filename = match?.[1] || `salty-store-backup-${today}.json`
-  const blob = await response.blob()
-  const objectUrl = URL.createObjectURL(blob)
-  try {
-    const link = document.createElement('a')
-    link.href = objectUrl
-    link.download = filename
-    document.body.appendChild(link)
-    link.click()
-    link.remove()
-  } finally {
-    URL.revokeObjectURL(objectUrl)
-  }
-  return filename
-}
-
 export async function restoreDatabaseBackup(file: File): Promise<BackupRestoreSummary> {
   let contents: string
   try {

@@ -3839,6 +3839,17 @@ select:focus {
   color: #7dd3fc;
 }
 
+.sales-history-row-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+}
+
+.sales-history-row-actions .button {
+  width: max-content;
+}
+
 .sales-history-table .history-empty {
   padding: 29px 12px;
   color: #94a3b8 !important;

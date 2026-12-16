@@ -1,8 +1,11 @@
+import { useState } from 'react'
 import type { Bill } from '../types'
 
 interface BillReceiptProps {
   bill: Bill
   shopName?: string
+  ownerName: string
+  shopPhoneNumber: string
   title: string
   description: string
   onClose: () => void
@@ -16,8 +19,33 @@ function formatMoney(value: number) {
   }).format(value)
 }
 
-export default function BillReceipt({ bill, shopName, title, description, onClose }: BillReceiptProps) {
+export default function BillReceipt({
+  bill,
+  shopName,
+  ownerName,
+  shopPhoneNumber,
+  title,
+  description,
+  onClose,
+}: BillReceiptProps) {
+  const [pdfError, setPdfError] = useState('')
   const receiptBrand = shopName?.trim() || 'SALTY'
+
+  async function downloadReceipt() {
+    try {
+      const { downloadBillReceiptPdf } = await import('../utils/pdfExport')
+      downloadBillReceiptPdf({
+        shopName: receiptBrand,
+        ownerName,
+        shopPhoneNumber,
+        bill,
+      })
+      setPdfError('')
+    } catch (error) {
+      setPdfError(error instanceof Error ? error.message : 'Could not generate the bill PDF.')
+    }
+  }
+
   return (
     <div className="modal-backdrop" role="presentation" onMouseDown={(event) => {
       if (event.target === event.currentTarget) onClose()
@@ -62,9 +90,13 @@ export default function BillReceipt({ bill, shopName, title, description, onClos
           <button type="button" className="button button-secondary" onClick={onClose}>Done</button>
           <button type="button" className="button button-primary" onClick={() => window.print()}>
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 8V3h10v5M7 17H5a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2m-10-4h10v8H7z" /></svg>
-            Print bill
+            Print Receipt
+          </button>
+          <button type="button" className="button button-primary" onClick={downloadReceipt}>
+            Download Bill PDF
           </button>
         </div>
+        {pdfError && <p className="form-error no-print" role="alert">{pdfError}</p>}
       </section>
     </div>
   )

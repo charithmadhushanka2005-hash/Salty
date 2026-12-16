@@ -508,7 +508,7 @@ class BackendApiTests(unittest.TestCase):
         self.assertEqual(self.client.get("/api/stock").json(), [])
         self.assertEqual(self.client.get("/api/workers").json(), [])
 
-    def test_api_health_and_backup_export_report_counts_and_data(self):
+    def test_api_health_and_json_backup_export_is_removed(self):
         worker = self.create_worker("Backup Worker")
         item = self.create_stock(category="Shirts", name="Backup Shirt", price=1200, quantity=5)
         bill_res = self.client.post(
@@ -538,15 +538,8 @@ class BackendApiTests(unittest.TestCase):
         self.assertEqual(root.status_code, 200)
         self.assertEqual(root.json()["database"], "sqlite")
 
-        backup = self.client.get("/api/backup/export")
-        self.assertEqual(backup.status_code, 200, backup.text)
-        self.assertIn("salty-store-backup-", backup.headers.get("content-disposition", ""))
-        backup_data = backup.json()
-        self.assertEqual(len(backup_data["stock_items"]), 1)
-        self.assertEqual(len(backup_data["workers"]), 1)
-        self.assertEqual(len(backup_data["bills"]), 1)
-        self.assertEqual(len(backup_data["bill_items"]), 1)
-        self.assertEqual(backup_data["stock_items"][0]["code"], item["code"])
+        backup_export = self.client.get("/api/backup/export")
+        self.assertEqual(backup_export.status_code, 404)
 
     def test_api_health_retries_operational_error_once(self):
         class RecoveringSession:
@@ -773,18 +766,10 @@ class BackendApiTests(unittest.TestCase):
         self.assertNotIn("password_hash", overview_data)
         self.assertNotIn("password_hash", overview_data["shops"][0])
 
-        # Backups must contain only the authenticated shop's records.
-        backup_a = self.client.get("/api/backup/export")
-        self.assertEqual(backup_a.status_code, 200, backup_a.text)
+        self.assertEqual(self.client.get("/api/backup/export").status_code, 404)
         self.assertEqual(
-            [entry["code"] for entry in backup_a.json()["stock_items"]],
-            ["sh001"],
-        )
-        backup_b = self.client.get("/api/backup/export", headers=headers_b)
-        self.assertEqual(backup_b.status_code, 200, backup_b.text)
-        self.assertEqual(
-            [entry["code"] for entry in backup_b.json()["stock_items"]],
-            ["sh001"],
+            self.client.get("/api/backup/export", headers=headers_b).status_code,
+            404,
         )
 
         self.assertEqual(

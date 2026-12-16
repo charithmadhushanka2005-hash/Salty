@@ -375,6 +375,8 @@ function App() {
                 {page === 'Selling Page' && (
                   <SellingPage
                     shopName={currentUser.shop_name}
+                    ownerName={currentUser.owner_name}
+                    shopPhoneNumber={currentUser.phone_number}
                     stock={stock}
                     workers={workers}
                     bills={bills}
@@ -382,11 +384,20 @@ function App() {
                   />
                 )}
                 {page === 'Stock Quantity' && (
-                  <StockQuantityPage items={stock} onRefresh={refreshData} />
+                  <StockQuantityPage
+                    shopName={currentUser.shop_name}
+                    ownerName={currentUser.owner_name}
+                    shopPhoneNumber={currentUser.phone_number}
+                    items={stock}
+                    onRefresh={refreshData}
+                  />
                 )}
                 {page === 'Dashboard' && (
                   <DashboardPage
                     shopName={currentUser.shop_name}
+                    ownerName={currentUser.owner_name}
+                    shopPhoneNumber={currentUser.phone_number}
+                    stock={stock}
                     bills={bills}
                     workers={workers}
                     onRefresh={refreshData}
@@ -394,6 +405,9 @@ function App() {
                 )}
                 {page === 'Workers Information' && (
                   <WorkersPage
+                    shopName={currentUser.shop_name}
+                    ownerName={currentUser.owner_name}
+                    shopPhoneNumber={currentUser.phone_number}
                     workers={workers}
                     bills={bills}
                     onAddWorker={addWorker}

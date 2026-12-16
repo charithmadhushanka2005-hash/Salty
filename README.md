@@ -91,4 +91,4 @@ The frontend API default is `http://localhost:8000/api` in development and `/api
 
 ## Authentication and tenant isolation
 
-Shop owners sign in with their phone number and password. Each authenticated account can access only its own stock, workers, bills, and backup export. The host portal is restricted to the host role. Use HTTPS in production, keep the JWT and host passwords in the hosting provider's secret manager, and never deploy with the local development defaults.
+Shop owners sign in with their phone number and password. Each authenticated account can access only its own stock, workers, bills, and reports. Sales, receipt, inventory, worker, and full-store downloads are generated as branded PDF documents. The Dashboard can restore a previously saved JSON backup, but direct JSON backup exports are no longer available. The host portal is restricted to the host role. Use HTTPS in production, keep the JWT and host passwords in the hosting provider's secret manager, and never deploy with the local development defaults.

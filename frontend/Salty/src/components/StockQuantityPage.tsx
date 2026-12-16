@@ -3,11 +3,24 @@ import { CATEGORIES, type Category, type StockItem } from '../types'
 import * as api from '../api'
 
 interface StockQuantityPageProps {
+  shopName: string
+  ownerName: string
+  shopPhoneNumber: string
   items: StockItem[]
   onRefresh: () => Promise<void>
 }
 
+function localDateKey(date: Date) {
+  const year = date.getFullYear()
+  const month = String(date.getMonth() + 1).padStart(2, '0')
+  const day = String(date.getDate()).padStart(2, '0')
+  return `${year}-${month}-${day}`
+}
+
 export default function StockQuantityPage({
+  shopName,
+  ownerName,
+  shopPhoneNumber,
   items,
   onRefresh,
 }: StockQuantityPageProps) {
@@ -26,6 +39,7 @@ export default function StockQuantityPage({
   const [formError, setFormError] = useState('')
   const [previewCode, setPreviewCode] = useState('')
   const [saving, setSaving] = useState(false)
+  const [pdfError, setPdfError] = useState('')
 
   useEffect(() => {
     let active = true
@@ -52,6 +66,53 @@ export default function StockQuantityPage({
       return matchesSearch && matchesCategory
     })
   }, [filterCategory, items, search])
+
+  async function downloadStockPdf() {
+    try {
+      const { formatPdfMoney, generateBrandedPdf } = await import('../utils/pdfExport')
+      const totalUnits = items.reduce((total, item) => total + item.quantity, 0)
+      const inventoryValue = items.reduce(
+        (total, item) => total + item.quantity * item.buyingPrice,
+        0,
+      )
+      generateBrandedPdf({
+        shopName,
+        ownerName,
+        shopPhoneNumber,
+        reportTitle: 'Stock Inventory',
+        filename: `${shopName}-Stock-Inventory-${localDateKey(new Date())}`,
+        summaryCards: [
+          { label: 'Total Items', value: String(items.length) },
+          { label: 'Total Units', value: String(totalUnits) },
+          { label: 'Inventory Value (at cost)', value: formatPdfMoney(inventoryValue) },
+        ],
+        sections: [{
+          title: 'Complete Stock Inventory',
+          columns: [
+            { key: 'code', header: 'Code' },
+            { key: 'name', header: 'Item Name' },
+            { key: 'category', header: 'Category' },
+            { key: 'quantity', header: 'Qty', align: 'right' },
+            { key: 'buyingPrice', header: 'Buying Price (LKR)', align: 'right' },
+            { key: 'totalValue', header: 'Total Value (LKR)', align: 'right' },
+          ],
+          rows: [...items]
+            .sort((first, second) => first.code.localeCompare(second.code))
+            .map((item) => ({
+              code: item.code,
+              name: item.name,
+              category: item.category,
+              quantity: item.quantity,
+              buyingPrice: formatPdfMoney(item.buyingPrice),
+              totalValue: formatPdfMoney(item.quantity * item.buyingPrice),
+            })),
+        }],
+      })
+      setPdfError('')
+    } catch (error) {
+      setPdfError(error instanceof Error ? error.message : 'Could not generate the stock PDF.')
+    }
+  }
 
   async function addItem(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -155,7 +216,11 @@ export default function StockQuantityPage({
           <span className="stat-label">Total products</span>
           <strong>{items.length}</strong>
         </div>
+        <button type="button" className="button button-backup" onClick={downloadStockPdf}>
+          Download Stock PDF
+        </button>
       </div>
+      {pdfError && <p className="form-error" role="alert">{pdfError}</p>}
 
       <section className="panel add-item-panel">
         <div className="section-title">

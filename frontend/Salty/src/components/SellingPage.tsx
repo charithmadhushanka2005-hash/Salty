@@ -5,6 +5,8 @@ import * as api from '../api'
 
 interface SellingPageProps {
   shopName: string
+  ownerName: string
+  shopPhoneNumber: string
   stock: StockItem[]
   workers: Worker[]
   bills: Bill[]
@@ -83,91 +85,15 @@ function createHistoryDays(today: Date, bills: Bill[]): HistoryDay[] {
   return days
 }
 
-function csvCell(value: string | number) {
-  let text = String(value)
-  if (/^[\t\r ]*[=+\-@]/.test(text)) text = `'${text}`
-  return `"${text.replace(/"/g, '""')}"`
-}
-
-function downloadSalesReport(date: string, bills: Bill[]) {
-  const generatedAt = new Date()
-  const snapshot = bills
-    .filter((bill) => {
-      const createdAt = new Date(bill.createdAt)
-      return Number.isFinite(createdAt.getTime()) &&
-        localDateKey(createdAt) === date &&
-        createdAt.getTime() <= generatedAt.getTime()
-    })
-    .sort((first, second) =>
-      new Date(first.createdAt).getTime() - new Date(second.createdAt).getTime(),
-    )
-  const garmentCount = snapshot.reduce(
-    (total, bill) => total + bill.items.reduce((billTotal, item) => billTotal + item.quantity, 0),
-    0,
-  )
-  const salesIncome = snapshot.reduce((total, bill) => total + bill.grandTotal, 0)
-  const reportRows: Array<Array<string | number>> = [
-    ['Report Date', date],
-    ['Generated / Sales Up To', generatedAt.toLocaleString('en-LK', {
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-      hour12: true,
-    })],
-    ['Total Bills Issued', snapshot.length],
-    ['Total Garments Sold', garmentCount],
-    ['Total Sales Income (Rs.)', salesIncome.toFixed(2)],
-    [],
-    [
-      'Bill No',
-      'Time',
-      'Customer',
-      'Item Code',
-      'Item Name',
-      'Qty',
-      'Selling Price',
-      'Line Total',
-      'Sold By Worker',
-      'Bill Grand Total',
-    ],
-  ]
-
-  for (const bill of snapshot) {
-    for (const item of bill.items) {
-      reportRows.push([
-        bill.billNumber,
-        formatBillTime(bill.createdAt),
-        bill.customerName || 'Walk-in Customer',
-        item.code,
-        item.name,
-        item.quantity,
-        item.sellingPrice.toFixed(2),
-        item.rowTotal.toFixed(2),
-        item.workerName,
-        bill.grandTotal.toFixed(2),
-      ])
-    }
-  }
-  reportRows.push(['TOTALS', '', '', '', '', garmentCount, '', salesIncome.toFixed(2), '', salesIncome.toFixed(2)])
-
-  const csv = `\uFEFF${reportRows.map((row) => row.map(csvCell).join(',')).join('\r\n')}`
-  const blobUrl = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }))
-  const link = document.createElement('a')
-  const timeSuffix = `${String(generatedAt.getHours()).padStart(2, '0')}-${String(generatedAt.getMinutes()).padStart(2, '0')}`
-  link.href = blobUrl
-  link.download = date === localDateKey(generatedAt)
-    ? `sales-history-${date}-up-to-${timeSuffix}.csv`
-    : `sales-history-${date}-full-day.csv`
-  document.body.appendChild(link)
-  link.click()
-  link.remove()
-  window.setTimeout(() => URL.revokeObjectURL(blobUrl), 1000)
-}
-
-export default function SellingPage({ shopName, stock, workers, bills, onRefresh }: SellingPageProps) {
+export default function SellingPage({
+  shopName,
+  ownerName,
+  shopPhoneNumber,
+  stock,
+  workers,
+  bills,
+  onRefresh,
+}: SellingPageProps) {
   const initialWorker = workers[0]?.id ?? ''
   const [defaultWorkerState, setDefaultWorkerId] = useState(initialWorker)
   const defaultWorkerId = workers.some((worker) => worker.id === defaultWorkerState)
@@ -180,6 +106,7 @@ export default function SellingPage({ shopName, stock, workers, bills, onRefresh
   const [receiptTitle, setReceiptTitle] = useState('Bill generated')
   const [receiptDescription, setReceiptDescription] = useState('Your sale has been saved and stock updated.')
   const [submitError, setSubmitError] = useState('')
+  const [reportError, setReportError] = useState('')
   const [savingBill, setSavingBill] = useState(false)
   const [todayKey, setTodayKey] = useState(() => localDateKey(new Date()))
   const [selectedDate, setSelectedDate] = useState(() => localDateKey(new Date()))
@@ -333,6 +260,72 @@ export default function SellingPage({ shopName, stock, workers, bills, onRefresh
       setSubmitError(error instanceof Error ? error.message : 'Could not save this sale.')
     } finally {
       setSavingBill(false)
+    }
+  }
+
+  async function handleDownloadSalesPdf() {
+    try {
+      const { formatPdfMoney, generateBrandedPdf } = await import('../utils/pdfExport')
+      const generatedAt = new Date()
+      const snapshot = selectedDayBills
+        .filter((bill) => {
+          const createdAt = new Date(bill.createdAt)
+          return Number.isFinite(createdAt.getTime()) &&
+            localDateKey(createdAt) === selectedHistoryDay.key &&
+            createdAt.getTime() <= generatedAt.getTime()
+        })
+        .sort((first, second) =>
+          new Date(first.createdAt).getTime() - new Date(second.createdAt).getTime(),
+        )
+      const totalItems = snapshot.reduce(
+        (total, bill) => total + bill.items.reduce((billTotal, item) => billTotal + item.quantity, 0),
+        0,
+      )
+      const totalRevenue = snapshot.reduce((total, bill) => total + bill.grandTotal, 0)
+      generateBrandedPdf({
+        shopName,
+        ownerName,
+        shopPhoneNumber,
+        reportTitle: `Sales History - ${selectedHistoryDay.key}`,
+        filename: `${shopName}-Sales-History-${selectedHistoryDay.key}`,
+        summaryCards: [
+          { label: 'Total Bills', value: String(snapshot.length) },
+          { label: 'Total Items Sold', value: String(totalItems) },
+          { label: 'Total Sales Revenue', value: formatPdfMoney(totalRevenue) },
+        ],
+        sections: [{
+          title: 'Sales by Bill',
+          columns: [
+            { key: 'billNumber', header: 'Bill #' },
+            { key: 'dateTime', header: 'Date & Time' },
+            { key: 'servedBy', header: 'Served By' },
+            { key: 'itemsSold', header: 'Items Sold', align: 'right' },
+            { key: 'total', header: 'Total (LKR)', align: 'right' },
+          ],
+          rows: snapshot.map((bill) => ({
+            billNumber: bill.billNumber,
+            dateTime: new Date(bill.createdAt).toLocaleString('en-LK'),
+            servedBy: [...new Set(
+              bill.items.map((item) => item.workerName.trim()).filter(Boolean),
+            )].join(', ') || 'Unassigned',
+            itemsSold: bill.items.reduce((total, item) => total + item.quantity, 0),
+            total: formatPdfMoney(bill.grandTotal),
+          })),
+        }],
+      })
+      setReportError('')
+    } catch (error) {
+      setReportError(error instanceof Error ? error.message : 'Could not generate the sales PDF.')
+    }
+  }
+
+  async function handleDownloadBillPdf(bill: Bill) {
+    try {
+      const { downloadBillReceiptPdf } = await import('../utils/pdfExport')
+      downloadBillReceiptPdf({ shopName, ownerName, shopPhoneNumber, bill })
+      setReportError('')
+    } catch (error) {
+      setReportError(error instanceof Error ? error.message : 'Could not generate the bill PDF.')
     }
   }
 
@@ -537,16 +530,17 @@ export default function SellingPage({ shopName, stock, workers, bills, onRefresh
           <div>
             <p className="eyebrow">RECENT CHECKOUTS</p>
             <h2 id="sales-history-title">Daily Sales History <span>(Last 10 Days)</span></h2>
-            <p>Review and reprint bills, or download sales recorded up to this moment.</p>
+            <p>Review receipts and download a formatted report for the selected day.</p>
           </div>
           <button
             type="button"
             className="button button-primary sales-history-download"
-            onClick={() => downloadSalesReport(selectedHistoryDay.key, selectedDayBills)}
+            onClick={handleDownloadSalesPdf}
           >
-            Download Sales Report
+            Download Sales PDF
           </button>
         </div>
+        {reportError && <p className="form-error" role="alert">{reportError}</p>}
 
         <div className="history-date-selector" role="tablist" aria-label="Sales history date">
           {historyDays.map((day) => (
@@ -602,18 +596,28 @@ export default function SellingPage({ shopName, stock, workers, bills, onRefresh
                   </td>
                   <td className="history-bill-total">{formatMoney(bill.grandTotal)}</td>
                   <td>
-                    <button
-                      type="button"
-                      className="button button-history-receipt"
-                      aria-label={`View or reprint ${bill.billNumber}`}
-                      onClick={() => {
-                        setReceipt(bill)
-                        setReceiptTitle('Bill receipt')
-                        setReceiptDescription('Review or print this completed customer bill.')
-                      }}
-                    >
-                      View / Reprint
-                    </button>
+                    <div className="sales-history-row-actions">
+                      <button
+                        type="button"
+                        className="button button-history-receipt"
+                        aria-label={`View or reprint ${bill.billNumber}`}
+                        onClick={() => {
+                          setReceipt(bill)
+                          setReceiptTitle('Bill receipt')
+                          setReceiptDescription('Review or print this completed customer bill.')
+                        }}
+                      >
+                        View / Reprint
+                      </button>
+                      <button
+                        type="button"
+                        className="button button-history-receipt"
+                        aria-label={`Download Bill PDF for ${bill.billNumber}`}
+                        onClick={() => handleDownloadBillPdf(bill)}
+                      >
+                        Download Bill PDF
+                      </button>
+                    </div>
                   </td>
                 </tr>
               ))}
@@ -631,6 +635,8 @@ export default function SellingPage({ shopName, stock, workers, bills, onRefresh
         <BillReceipt
           bill={receipt}
           shopName={shopName}
+          ownerName={ownerName}
+          shopPhoneNumber={shopPhoneNumber}
           title={receiptTitle}
           description={receiptDescription}
           onClose={() => {

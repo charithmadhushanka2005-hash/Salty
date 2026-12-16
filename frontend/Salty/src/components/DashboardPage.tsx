@@ -1,12 +1,15 @@
 import { useMemo, useRef, useState, type ChangeEvent } from 'react'
 import * as api from '../api'
 import BillReceipt from './BillReceipt'
-import { CATEGORIES, type Bill, type Category, type Worker } from '../types'
+import { CATEGORIES, type Bill, type Category, type StockItem, type Worker } from '../types'
 
 type Perspective = 'daily' | 'monthly' | 'yearly'
 
 interface DashboardPageProps {
   shopName: string
+  ownerName: string
+  shopPhoneNumber: string
+  stock: StockItem[]
   bills: Bill[]
   workers: Worker[]
   onRefresh: () => Promise<void>
@@ -131,6 +134,16 @@ function totalsForBills(bills: Bill[]): Totals {
     }
     return totals
   }, emptyTotals())
+}
+
+function billWorkerNames(bill: Bill): string {
+  return [...new Set(bill.items.map((item) => item.workerName.trim()).filter(Boolean))]
+    .join(', ') || 'Unassigned'
+}
+
+function formatBillDateTime(value: string): string {
+  const date = new Date(value)
+  return Number.isFinite(date.getTime()) ? date.toLocaleString('en-LK') : '—'
 }
 
 function productTotalsForBills(bills: Bill[]) {
@@ -303,7 +316,15 @@ function SalesChart({ points, perspective }: { points: ChartPoint[]; perspective
   )
 }
 
-export default function DashboardPage({ shopName, bills, workers, onRefresh }: DashboardPageProps) {
+export default function DashboardPage({
+  shopName,
+  ownerName,
+  shopPhoneNumber,
+  stock,
+  bills,
+  workers,
+  onRefresh,
+}: DashboardPageProps) {
   const [initialDate] = useState(() => new Date())
   const [perspective, setPerspective] = useState<Perspective>('daily')
   const [selectedDate, setSelectedDate] = useState(() => localDateKey(initialDate))
@@ -311,7 +332,7 @@ export default function DashboardPage({ shopName, bills, workers, onRefresh }: D
   const [selectedYear, setSelectedYear] = useState(() => String(initialDate.getFullYear()))
   const [selectedBill, setSelectedBill] = useState<Bill | null>(null)
   const [backupMessage, setBackupMessage] = useState('')
-  const [downloadingBackup, setDownloadingBackup] = useState(false)
+  const [downloadingPdf, setDownloadingPdf] = useState(false)
   const [restoringBackup, setRestoringBackup] = useState(false)
   const backupFileInput = useRef<HTMLInputElement>(null)
   const today = localDateKey(initialDate)
@@ -452,15 +473,183 @@ export default function DashboardPage({ shopName, bills, workers, onRefresh }: D
       ? 'Sales by day'
       : 'Sales by month'
 
-  async function handleDownloadBackup() {
-    setDownloadingBackup(true)
+  async function handleDownloadPeriodReport() {
+    setDownloadingPdf(true)
     try {
-      const filename = await api.downloadDatabaseBackup()
-      setBackupMessage(`Full database backup downloaded (${filename}).`)
+      const { formatPdfMoney, generateBrandedPdf } = await import('../utils/pdfExport')
+      const periodName = perspective[0].toUpperCase() + perspective.slice(1)
+      const rows = [...periodBills]
+        .sort((first, second) => first.createdAt.localeCompare(second.createdAt))
+        .flatMap((bill) => bill.items.map((item) => ({
+          billNumber: bill.billNumber,
+          dateTime: formatBillDateTime(bill.createdAt),
+          servedBy: item.workerName || 'Unassigned',
+          code: item.code,
+          itemName: item.name,
+          quantity: item.quantity,
+          unitPrice: formatPdfMoney(item.sellingPrice),
+          amount: formatPdfMoney(item.rowTotal),
+          cost: formatPdfMoney(item.buyingPrice * item.quantity),
+          profit: formatPdfMoney((item.sellingPrice - item.buyingPrice) * item.quantity),
+        })))
+      generateBrandedPdf({
+        shopName,
+        ownerName,
+        shopPhoneNumber,
+        reportTitle: `${periodName} Financial Report - ${selectedPeriodLabel}`,
+        filename: `${shopName}-${periodName}-Report-${localDateKey(new Date())}`,
+        orientation: 'landscape',
+        summaryCards: [
+          { label: 'Total Bills', value: String(periodBills.length) },
+          { label: 'Items Sold', value: String(totals.quantity) },
+          { label: 'Total Revenue', value: formatPdfMoney(totals.income) },
+          { label: 'Net Profit', value: formatPdfMoney(totals.profit) },
+        ],
+        sections: [{
+          title: 'Itemized Bill Breakdown',
+          columns: [
+            { key: 'billNumber', header: 'Bill #' },
+            { key: 'dateTime', header: 'Date & Time' },
+            { key: 'servedBy', header: 'Served By' },
+            { key: 'code', header: 'Code' },
+            { key: 'itemName', header: 'Item Name' },
+            { key: 'quantity', header: 'Qty', align: 'right' },
+            { key: 'unitPrice', header: 'Unit Price (LKR)', align: 'right' },
+            { key: 'amount', header: 'Amount (LKR)', align: 'right' },
+            { key: 'cost', header: 'Cost (LKR)', align: 'right' },
+            { key: 'profit', header: 'Profit (LKR)', align: 'right' },
+          ],
+          rows,
+        }],
+      })
+      setBackupMessage(`${periodName} report PDF downloaded.`)
     } catch (error) {
-      setBackupMessage(error instanceof Error ? error.message : 'Could not download database backup.')
+      setBackupMessage(error instanceof Error ? error.message : 'Could not generate the period report PDF.')
     } finally {
-      setDownloadingBackup(false)
+      setDownloadingPdf(false)
+    }
+  }
+
+  async function handleDownloadFullStore() {
+    setDownloadingPdf(true)
+    try {
+      const { formatPdfMoney, generateBrandedPdf } = await import('../utils/pdfExport')
+      const billsHandled = new Map(workers.map((worker) => [worker.id, 0]))
+      const workersByName = new Map(
+        workers.map((worker) => [worker.name.trim().toLowerCase(), worker]),
+      )
+      const workersById = new Map(workers.map((worker) => [worker.id, worker]))
+      for (const bill of bills) {
+        const idsInBill = new Set<string>()
+        for (const item of bill.items) {
+          const worker = item.workerId
+            ? workersById.get(item.workerId)
+            : workersByName.get(item.workerName.trim().toLowerCase())
+          if (worker) idsInBill.add(worker.id)
+        }
+        for (const id of idsInBill) {
+          billsHandled.set(id, (billsHandled.get(id) ?? 0) + 1)
+        }
+      }
+
+      const inventoryValue = stock.reduce(
+        (total, item) => total + item.quantity * item.buyingPrice,
+        0,
+      )
+      const totalUnits = stock.reduce((total, item) => total + item.quantity, 0)
+      const latestSellingPrice = new Map<string, { timestamp: number; price: number }>()
+      for (const bill of bills) {
+        const timestamp = new Date(bill.createdAt).getTime()
+        if (!Number.isFinite(timestamp)) continue
+        for (const item of bill.items) {
+          const previous = latestSellingPrice.get(item.code)
+          if (!previous || timestamp > previous.timestamp) {
+            latestSellingPrice.set(item.code, { timestamp, price: item.sellingPrice })
+          }
+        }
+      }
+      generateBrandedPdf({
+        shopName,
+        ownerName,
+        shopPhoneNumber,
+        reportTitle: 'Complete Store Records',
+        filename: `${shopName}-Complete-Store-Records-${localDateKey(new Date())}`,
+        orientation: 'landscape',
+        summaryCards: [
+          { label: 'Stock Items', value: String(stock.length) },
+          { label: 'Units in Stock', value: String(totalUnits) },
+          { label: 'Inventory Value (at cost)', value: formatPdfMoney(inventoryValue) },
+          { label: 'Sales Bills', value: String(bills.length) },
+        ],
+        sections: [
+          {
+            title: 'Section 1: Complete Stock Inventory',
+            columns: [
+              { key: 'code', header: 'Code' },
+              { key: 'name', header: 'Item Name' },
+              { key: 'category', header: 'Category' },
+              { key: 'quantity', header: 'Qty', align: 'right' },
+              { key: 'buyingPrice', header: 'Buying Price (LKR)', align: 'right' },
+              { key: 'sellingPrice', header: 'Selling Price (LKR)', align: 'right' },
+              { key: 'totalValue', header: 'Total Value (LKR)', align: 'right' },
+            ],
+            rows: [...stock]
+              .sort((first, second) => first.code.localeCompare(second.code))
+              .map((item) => {
+                const mostRecentSale = latestSellingPrice.get(item.code)
+                return {
+                  code: item.code,
+                  name: item.name,
+                  category: item.category,
+                  quantity: item.quantity,
+                  buyingPrice: formatPdfMoney(item.buyingPrice),
+                  sellingPrice: mostRecentSale
+                    ? formatPdfMoney(mostRecentSale.price)
+                    : 'Not recorded',
+                  totalValue: formatPdfMoney(item.quantity * item.buyingPrice),
+                }
+              }),
+            afterTable: 'Selling prices show the most recent sale; unsold items are marked Not recorded.',
+          },
+          {
+            title: 'Section 2: Workers Directory',
+            columns: [
+              { key: 'name', header: 'Worker Name' },
+              { key: 'details', header: 'Phone / Details' },
+              { key: 'billsHandled', header: 'Bills Handled', align: 'right' },
+            ],
+            rows: workers.map((worker) => ({
+              name: worker.name,
+              details: 'Not recorded',
+              billsHandled: billsHandled.get(worker.id) ?? 0,
+            })),
+          },
+          {
+            title: 'Section 3: Complete Sales History',
+            columns: [
+              { key: 'billNumber', header: 'Bill #' },
+              { key: 'dateTime', header: 'Date & Time' },
+              { key: 'worker', header: 'Worker' },
+              { key: 'items', header: 'Items' },
+              { key: 'total', header: 'Total Amount (LKR)', align: 'right' },
+            ],
+            rows: [...bills]
+              .sort((first, second) => first.createdAt.localeCompare(second.createdAt))
+              .map((bill) => ({
+                billNumber: bill.billNumber,
+                dateTime: formatBillDateTime(bill.createdAt),
+                worker: billWorkerNames(bill),
+                items: bill.items.map((item) => `${item.name} × ${item.quantity}`).join(', '),
+                total: formatPdfMoney(bill.grandTotal),
+              })),
+          },
+        ],
+      })
+      setBackupMessage('Full store PDF downloaded.')
+    } catch (error) {
+      setBackupMessage(error instanceof Error ? error.message : 'Could not generate the full store PDF.')
+    } finally {
+      setDownloadingPdf(false)
     }
   }
 
@@ -504,11 +693,18 @@ export default function DashboardPage({ shopName, bills, workers, onRefresh }: D
           <button
             type="button"
             className="button button-backup"
-            onClick={handleDownloadBackup}
-            disabled={downloadingBackup || restoringBackup}
+            onClick={handleDownloadPeriodReport}
+            disabled={downloadingPdf || restoringBackup}
           >
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0-4-4m4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" /></svg>
-            {downloadingBackup ? 'Downloading backup...' : 'Download Full Backup'}
+            Download Period Report PDF
+          </button>
+          <button
+            type="button"
+            className="button button-backup"
+            onClick={handleDownloadFullStore}
+            disabled={downloadingPdf || restoringBackup}
+          >
+            Download Full Store PDF
           </button>
           <input
             ref={backupFileInput}
@@ -522,7 +718,7 @@ export default function DashboardPage({ shopName, bills, workers, onRefresh }: D
             type="button"
             className="button button-backup"
             onClick={() => backupFileInput.current?.click()}
-            disabled={downloadingBackup || restoringBackup}
+            disabled={downloadingPdf || restoringBackup}
           >
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m0 0L8 8m4-4 4 4M4 14v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5" /></svg>
             {restoringBackup ? 'Restoring backup...' : 'Restore Backup'}
@@ -768,6 +964,8 @@ export default function DashboardPage({ shopName, bills, workers, onRefresh }: D
         <BillReceipt
           bill={selectedBill}
           shopName={shopName}
+          ownerName={ownerName}
+          shopPhoneNumber={shopPhoneNumber}
           title="Bill receipt"
           description="Review or print this completed customer bill."
           onClose={() => setSelectedBill(null)}
