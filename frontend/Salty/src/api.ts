@@ -15,14 +15,13 @@ const API_BASE_URL = (
 ).replace(/\/+$/, '')
 
 export const WAKE_UP_STATUS_MESSAGE =
-  'Connecting to server (may take ~30s if waking up)...'
+  'Waking up server (usually takes 30–50 seconds)...'
 export const AUTH_TOKEN_STORAGE_KEY = 'salty_auth_token'
 export const AUTH_USER_STORAGE_KEY = 'salty_auth_user'
 
-const MAX_GET_RETRIES = 3
-const RETRY_DELAYS_MS = [3000, 6000, 10000]
-const REQUEST_TIMEOUT_MS = 10000
-const AUTH_REQUEST_TIMEOUT_MS = 45000
+const MAX_RETRIES = 5
+const RETRY_DELAYS_MS = [2000, 4000, 6000, 8000, 10000]
+const REQUEST_TIMEOUT_MS = 15000
 const SLOW_REQUEST_THRESHOLD_MS = 1500
 const RETRYABLE_STATUS_CODES = new Set([502, 503, 504])
 
@@ -34,6 +33,7 @@ const unauthorizedListeners = new Set<UnauthorizedListener>()
 const wakingRequestIds = new Set<number>()
 let nextRequestId = 0
 let currentStatus = ''
+let connectionProblem = false
 
 export function getStoredAuthToken(): string | null {
   try {
@@ -87,7 +87,8 @@ function notifyUnauthorized(): void {
 }
 
 function publishStatus() {
-  const nextStatus = wakingRequestIds.size > 0 ? WAKE_UP_STATUS_MESSAGE : ''
+  const nextStatus =
+    wakingRequestIds.size > 0 || connectionProblem ? WAKE_UP_STATUS_MESSAGE : ''
   if (nextStatus === currentStatus) return
   currentStatus = nextStatus
   for (const listener of statusListeners) {
@@ -107,8 +108,6 @@ export function subscribeConnectionStatus(listener: StatusListener): () => void 
   }
 }
 
-class RetryableRequestError extends Error {}
-
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
@@ -118,13 +117,14 @@ async function fetchWithTimeout(
   init?: RequestInit,
   timeoutMs = REQUEST_TIMEOUT_MS,
 ): Promise<Response> {
-  if (init?.signal) {
-    return fetch(url, {
-      cache: 'no-store',
-      ...init,
-    })
-  }
   const controller = new AbortController()
+  const externalSignal = init?.signal
+  const forwardAbort = () => controller.abort()
+  if (externalSignal?.aborted) {
+    controller.abort()
+  } else {
+    externalSignal?.addEventListener('abort', forwardAbort, { once: true })
+  }
   const timer = setTimeout(() => controller.abort(), timeoutMs)
   try {
     return await fetch(url, {
@@ -134,6 +134,7 @@ async function fetchWithTimeout(
     })
   } finally {
     clearTimeout(timer)
+    externalSignal?.removeEventListener('abort', forwardAbort)
   }
 }
 
@@ -189,13 +190,15 @@ export interface SaleRequest {
 
 export interface HealthStatus {
   status: string
-  database_type: 'postgresql' | 'sqlite_temporary' | string
+  database: 'postgresql' | 'sqlite'
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+async function fetchApiResponse(path: string, init?: RequestInit): Promise<Response> {
   const method = (init?.method ?? 'GET').toUpperCase()
-  const canRetry = method === 'GET' && !init?.signal
-  const maxAttempts = canRetry ? MAX_GET_RETRIES + 1 : 1
+  const canRetry =
+    !init?.signal &&
+    (method === 'GET' || (method === 'POST' && path === '/auth/login'))
+  const maxAttempts = canRetry ? MAX_RETRIES + 1 : 1
   const requestId = ++nextRequestId
   const slowTimer = setTimeout(() => {
     wakingRequestIds.add(requestId)
@@ -204,55 +207,51 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
   try {
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      let response: Response
       try {
         const token = getStoredAuthToken()
-        const response = await fetchWithTimeout(`${API_BASE_URL}${path}`, {
+        response = await fetchWithTimeout(`${API_BASE_URL}${path}`, {
           ...init,
           headers: {
             'Content-Type': 'application/json',
             ...(token ? { Authorization: `Bearer ${token}` } : {}),
             ...init?.headers,
           },
-        }, path.startsWith('/auth/login') || path.startsWith('/auth/register')
-          ? AUTH_REQUEST_TIMEOUT_MS
-          : REQUEST_TIMEOUT_MS)
-
-        if (!response.ok) {
-          if (canRetry && RETRYABLE_STATUS_CODES.has(response.status) && attempt < maxAttempts - 1) {
-            throw new RetryableRequestError(`Server unavailable (${response.status}).`)
-          }
-          if (response.status === 401) {
-            notifyUnauthorized()
-          }
-          const body = await response.json().catch(() => null) as ApiErrorResponse | null
-          const detail = body?.detail
-          const message = Array.isArray(detail)
-            ? detail.map((entry) => entry.msg).join(' ')
-            : detail
-          throw new Error(message || `Request failed (${response.status}).`)
-        }
-
-        if (response.status === 204) return undefined as T
-        return await (response.json() as Promise<T>)
+        })
       } catch (error) {
         const isNetworkOrTimeoutError =
-          error instanceof RetryableRequestError ||
           error instanceof TypeError ||
           (error instanceof DOMException && error.name === 'AbortError')
-
-        if (canRetry && isNetworkOrTimeoutError && attempt < maxAttempts - 1) {
+        if (isNetworkOrTimeoutError && canRetry && attempt < maxAttempts - 1) {
           wakingRequestIds.add(requestId)
           publishStatus()
-          const retryDelay = RETRY_DELAYS_MS[attempt] ?? RETRY_DELAYS_MS[RETRY_DELAYS_MS.length - 1]
-          await delay(retryDelay)
+          await delay(RETRY_DELAYS_MS[attempt])
           continue
         }
-
+        if (isNetworkOrTimeoutError) {
+          connectionProblem = true
+          publishStatus()
+        }
         if (error instanceof DOMException && error.name === 'AbortError') {
           throw new Error('Request timed out while waiting for the server.')
         }
         throw error
       }
+
+      if (RETRYABLE_STATUS_CODES.has(response.status)) {
+        if (canRetry && attempt < maxAttempts - 1) {
+          wakingRequestIds.add(requestId)
+          publishStatus()
+          await delay(RETRY_DELAYS_MS[attempt])
+          continue
+        }
+        connectionProblem = true
+      } else {
+        connectionProblem = false
+      }
+      publishStatus()
+      if (response.status === 401) notifyUnauthorized()
+      return response
     }
     throw new Error('Could not reach the server.')
   } finally {
@@ -260,6 +259,20 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     wakingRequestIds.delete(requestId)
     publishStatus()
   }
+}
+
+async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await fetchApiResponse(path, init)
+  if (!response.ok) {
+    const body = await response.json().catch(() => null) as ApiErrorResponse | null
+    const detail = body?.detail
+    const message = Array.isArray(detail)
+      ? detail.map((entry) => entry.msg).join(' ')
+      : detail
+    throw new Error(message || `Request failed (${response.status}).`)
+  }
+  if (response.status === 204) return undefined as T
+  return await (response.json() as Promise<T>)
 }
 
 function mapStock(item: ApiStockItem): StockItem {
@@ -302,12 +315,12 @@ function mapBill(bill: ApiBill): Bill {
 }
 
 export async function getStock(): Promise<StockItem[]> {
-  const stock = await request<ApiStockItem[]>('/stock')
+  const stock = await apiFetch<ApiStockItem[]>('/stock')
   return stock.map(mapStock)
 }
 
 export async function getNextStockCode(category: Category): Promise<string> {
-  const result = await request<{ code: string }>(`/stock/next-code/${encodeURIComponent(category)}`)
+  const result = await apiFetch<{ code: string }>(`/stock/next-code/${encodeURIComponent(category)}`)
   return result.code
 }
 
@@ -317,60 +330,60 @@ export async function createStockItem(input: {
   buying_price: number
   quantity: number
 }): Promise<StockItem> {
-  return mapStock(await request<ApiStockItem>('/stock', {
+  return mapStock(await apiFetch<ApiStockItem>('/stock', {
     method: 'POST',
     body: JSON.stringify(input),
   }))
 }
 
 export async function restockItem(id: string, quantity: number): Promise<StockItem> {
-  return mapStock(await request<ApiStockItem>(`/stock/${id}/restock`, {
+  return mapStock(await apiFetch<ApiStockItem>(`/stock/${id}/restock`, {
     method: 'PATCH',
     body: JSON.stringify({ quantity }),
   }))
 }
 
 export async function updateStockItem(id: string, input: { name?: string; buying_price?: number }): Promise<StockItem> {
-  return mapStock(await request<ApiStockItem>(`/stock/${id}`, {
+  return mapStock(await apiFetch<ApiStockItem>(`/stock/${id}`, {
     method: 'PATCH',
     body: JSON.stringify(input),
   }))
 }
 
 export async function deleteStockItem(id: string): Promise<void> {
-  await request<void>(`/stock/${id}`, { method: 'DELETE' })
+  await apiFetch<void>(`/stock/${id}`, { method: 'DELETE' })
 }
 
 export async function getWorkers(): Promise<Worker[]> {
-  const workers = await request<ApiWorker[]>('/workers')
+  const workers = await apiFetch<ApiWorker[]>('/workers')
   return workers.map(mapWorker)
 }
 
 export async function createWorker(name: string): Promise<Worker> {
-  return mapWorker(await request<ApiWorker>('/workers', {
+  return mapWorker(await apiFetch<ApiWorker>('/workers', {
     method: 'POST',
     body: JSON.stringify({ name }),
   }))
 }
 
 export async function renameWorker(id: string, name: string): Promise<Worker> {
-  return mapWorker(await request<ApiWorker>(`/workers/${id}`, {
+  return mapWorker(await apiFetch<ApiWorker>(`/workers/${id}`, {
     method: 'PUT',
     body: JSON.stringify({ name }),
   }))
 }
 
 export async function removeWorker(id: string): Promise<void> {
-  await request<void>(`/workers/${id}`, { method: 'DELETE' })
+  await apiFetch<void>(`/workers/${id}`, { method: 'DELETE' })
 }
 
 export async function getBills(): Promise<Bill[]> {
-  const bills = await request<ApiBill[]>('/bills')
+  const bills = await apiFetch<ApiBill[]>('/bills')
   return bills.map(mapBill)
 }
 
 export async function createBill(customerName: string, items: SaleRequest[]): Promise<Bill> {
-  const bill = await request<ApiBill>('/bills', {
+  const bill = await apiFetch<ApiBill>('/bills', {
     method: 'POST',
     body: JSON.stringify({
       customer_name: customerName,
@@ -387,7 +400,7 @@ export async function loginShop(input: {
   phone_number: string
   password: string
 }): Promise<AuthResponse> {
-  return request<AuthResponse>('/auth/login', {
+  return apiFetch<AuthResponse>('/auth/login', {
     method: 'POST',
     body: JSON.stringify(input),
   })
@@ -406,14 +419,14 @@ export async function registerShop(input: {
   phone_number: string
   password: string
 }): Promise<AuthResponse> {
-  return request<AuthResponse>('/auth/register', {
+  return apiFetch<AuthResponse>('/auth/register', {
     method: 'POST',
     body: JSON.stringify(input),
   })
 }
 
 export async function getCurrentUser(): Promise<AuthUser> {
-  return request<AuthUser>('/auth/me')
+  return apiFetch<AuthUser>('/auth/me')
 }
 
 export async function fetchCurrentUser(): Promise<AuthUser> {
@@ -421,7 +434,7 @@ export async function fetchCurrentUser(): Promise<AuthUser> {
 }
 
 export async function getHostOverview(): Promise<HostOverview> {
-  return request<HostOverview>('/host/overview')
+  return apiFetch<HostOverview>('/host/overview')
 }
 
 export async function fetchHostOverview(): Promise<HostOverview> {
@@ -429,20 +442,19 @@ export async function fetchHostOverview(): Promise<HostOverview> {
 }
 
 export async function deleteShopAsHost(shopId: number): Promise<void> {
-  await request<void>(`/host/shops/${shopId}`, { method: 'DELETE' })
+  await apiFetch<void>(`/host/shops/${shopId}`, { method: 'DELETE' })
 }
 
 export async function getHealth(): Promise<HealthStatus> {
-  return request<HealthStatus>('/health')
+  return apiFetch<HealthStatus>('/health')
 }
 
 export async function downloadDatabaseBackup(): Promise<string> {
   const token = getStoredAuthToken()
-  const response = await fetchWithTimeout(`${API_BASE_URL}/backup/export`, {
+  const response = await fetchApiResponse('/backup/export', {
     headers: token ? { Authorization: `Bearer ${token}` } : undefined,
   })
   if (response.status === 401) {
-    notifyUnauthorized()
     throw new Error('Authentication required. Please log in.')
   }
   if (!response.ok) {

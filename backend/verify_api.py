@@ -6,6 +6,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import sessionmaker
 
 import main
@@ -530,12 +531,12 @@ class BackendApiTests(unittest.TestCase):
         self.assertEqual(health.status_code, 200, health.text)
         health_data = health.json()
         self.assertEqual(health_data["status"], "ok")
-        self.assertEqual(health_data["database_type"], "sqlite_temporary")
+        self.assertEqual(health_data["database"], "sqlite")
         self.assertNotIn("counts", health_data)
 
         root = self.client.get("/", headers={"Accept": "application/json"})
         self.assertEqual(root.status_code, 200)
-        self.assertEqual(root.json()["database_type"], "sqlite_temporary")
+        self.assertEqual(root.json()["database"], "sqlite")
 
         backup = self.client.get("/api/backup/export")
         self.assertEqual(backup.status_code, 200, backup.text)
@@ -546,6 +547,55 @@ class BackendApiTests(unittest.TestCase):
         self.assertEqual(len(backup_data["bills"]), 1)
         self.assertEqual(len(backup_data["bill_items"]), 1)
         self.assertEqual(backup_data["stock_items"][0]["code"], item["code"])
+
+    def test_api_health_retries_operational_error_once(self):
+        class RecoveringSession:
+            def __init__(self, fail_on_attempt):
+                self.fail_on_attempt = fail_on_attempt
+                self.attempts = 0
+                self.rollbacks = 0
+
+            def execute(self, _statement):
+                self.attempts += 1
+                if self.attempts <= self.fail_on_attempt:
+                    raise OperationalError(
+                        "SELECT 1",
+                        {},
+                        RuntimeError("idle database socket closed"),
+                    )
+
+            def rollback(self):
+                self.rollbacks += 1
+
+        original_override = self.client.app.dependency_overrides.get(get_db)
+        try:
+            session = RecoveringSession(fail_on_attempt=1)
+
+            def provide_recovering_session():
+                yield session
+
+            self.client.app.dependency_overrides[get_db] = provide_recovering_session
+            response = self.client.get("/api/health")
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json(), {"status": "ok", "database": "sqlite"})
+            self.assertEqual(session.attempts, 2)
+            self.assertEqual(session.rollbacks, 1)
+
+            session = RecoveringSession(fail_on_attempt=2)
+
+            def provide_failing_session():
+                yield session
+
+            self.client.app.dependency_overrides[get_db] = provide_failing_session
+            response = self.client.get("/api/health")
+            self.assertEqual(response.status_code, 503)
+            self.assertEqual(session.attempts, 2)
+            self.assertEqual(session.rollbacks, 2)
+        finally:
+            if original_override is None:
+                self.client.app.dependency_overrides.pop(get_db, None)
+            else:
+                self.client.app.dependency_overrides[get_db] = original_override
 
     def test_safe_migrations_and_api_no_cache_headers(self):
         from sqlalchemy import inspect

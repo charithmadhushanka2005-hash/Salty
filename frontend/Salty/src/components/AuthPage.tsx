@@ -4,16 +4,20 @@ import type { AuthResponse } from '../types'
 
 interface AuthPageProps {
   connectionStatus: string
+  apiError: string
   health: api.HealthStatus | null
   onAuthenticated: (auth: AuthResponse) => void
+  onRetry: () => void
 }
 
 type AuthTab = 'login' | 'register'
 
 export default function AuthPage({
   connectionStatus,
+  apiError,
   health,
   onAuthenticated,
+  onRetry,
 }: AuthPageProps) {
   const [tab, setTab] = useState<AuthTab>('login')
   const [shopName, setShopName] = useState('')
@@ -86,14 +90,26 @@ export default function AuthPage({
           </div>
           {health && (
             <span
-              className={`db-badge ${health.database_type === 'postgresql' ? 'db-badge-cloud' : 'db-badge-local'}`}
+              className={`db-badge ${health.database === 'postgresql' ? 'db-badge-cloud' : 'db-badge-local'}`}
             >
-              {health.database_type === 'postgresql' ? 'Cloud DB Connected' : 'Temporary Local DB'}
+              {health.database === 'postgresql' ? 'Cloud DB Connected' : 'Temporary Local DB'}
             </span>
           )}
         </div>
 
-        {health && health.database_type !== 'postgresql' && (
+        {(connectionStatus || apiError) && (
+          <div className="connection-banner auth-connection-banner" role="status" aria-live="polite">
+            <div>
+              <strong>{api.WAKE_UP_STATUS_MESSAGE}</strong>
+              {apiError && <span className="connection-banner-detail">{apiError}</span>}
+            </div>
+            <button type="button" className="button connection-retry-button" onClick={onRetry}>
+              Retry Now
+            </button>
+          </div>
+        )}
+
+        {health && health.database !== 'postgresql' && (
           <div className="db-warning-banner auth-warning" role="alert">
             <strong>Warning: Using Temporary Local Storage</strong>
             <span>Local SQLite active. Configure PostgreSQL for permanent cloud storage.</span>
@@ -184,9 +200,6 @@ export default function AuthPage({
             />
           </label>
 
-          {connectionStatus && (
-            <p className="status-message auth-status" role="status">{connectionStatus}</p>
-          )}
           {error && <p className="form-error auth-error" role="alert">{error}</p>}
 
           <button

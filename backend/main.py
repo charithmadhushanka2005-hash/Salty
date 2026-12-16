@@ -12,7 +12,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import func, text
-from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.exc import IntegrityError, OperationalError, SQLAlchemyError
 from sqlalchemy.orm import Session, joinedload
 
 from auth import (
@@ -162,13 +162,25 @@ async def disable_api_caching(request: Request, call_next):
 
 
 def build_health_payload(db: Session) -> dict:
-    try:
-        db.execute(text("SELECT 1"))
-    except SQLAlchemyError as error:
-        raise HTTPException(status_code=503, detail="Database is unavailable.") from error
+    for attempt in range(2):
+        try:
+            db.execute(text("SELECT 1"))
+            break
+        except OperationalError as error:
+            db.rollback()
+            if attempt == 1:
+                raise HTTPException(
+                    status_code=503,
+                    detail="Database is unavailable.",
+                ) from error
+        except SQLAlchemyError as error:
+            raise HTTPException(
+                status_code=503,
+                detail="Database is unavailable.",
+            ) from error
     return {
         "status": "ok",
-        "database_type": get_database_type(engine),
+        "database": "postgresql" if engine.dialect.name == "postgresql" else "sqlite",
     }
 
 

@@ -93,6 +93,12 @@ function App() {
   const userId = currentUser?.id ?? null
   const userRole = currentUser?.role ?? null
 
+  const handleRetryNow = useCallback(() => {
+    setApiError('')
+    if (userId !== null) setLoading(true)
+    setRetryCount((current) => current + 1)
+  }, [userId])
+
   const handleShopDeleted = useCallback((shopId: number) => {
     setHostOverview((current) => {
       if (!current) return current
@@ -114,10 +120,14 @@ function App() {
     if (userId === null || userRole === null) {
       api.getHealth()
         .then((nextHealth) => {
-          if (active) setHealth(nextHealth)
+          if (!active) return
+          setHealth(nextHealth)
+          setApiError('')
         })
-        .catch(() => {
-          // Health badge is optional on the login screen if server is waking up.
+        .catch((error: unknown) => {
+          if (active) {
+            setApiError(error instanceof Error ? error.message : 'Could not reach the server.')
+          }
         })
       return () => { active = false }
     }
@@ -163,6 +173,46 @@ function App() {
     return () => { active = false }
   }, [userId, userRole, retryCount])
 
+  useEffect(() => {
+    if (userId === null) return
+
+    let active = true
+    let pingInProgress = false
+
+    async function pingHealth() {
+      if (!active || document.visibilityState !== 'visible' || pingInProgress) return
+      pingInProgress = true
+      try {
+        const nextHealth = await api.getHealth()
+        if (!active) return
+        setHealth(nextHealth)
+        if (apiError) {
+          setApiError('')
+          setLoading(true)
+          setRetryCount((current) => current + 1)
+        }
+      } catch (error) {
+        if (active) {
+          setApiError(error instanceof Error ? error.message : 'Connection to the server was lost.')
+        }
+      } finally {
+        pingInProgress = false
+      }
+    }
+
+    function handleVisibilityChange() {
+      if (document.visibilityState === 'visible') void pingHealth()
+    }
+
+    const intervalId = window.setInterval(() => void pingHealth(), 4 * 60 * 1000)
+    document.addEventListener('visibilitychange', handleVisibilityChange)
+    return () => {
+      active = false
+      window.clearInterval(intervalId)
+      document.removeEventListener('visibilitychange', handleVisibilityChange)
+    }
+  }, [userId, apiError])
+
   async function addWorker(name: string) {
     await api.createWorker(name)
     await refreshData()
@@ -178,12 +228,26 @@ function App() {
     await refreshData()
   }
 
+  const connectionBanner = (connectionStatus || apiError) ? (
+    <div className="connection-banner" role="status" aria-live="polite">
+      <div>
+        <strong>{api.WAKE_UP_STATUS_MESSAGE}</strong>
+        {apiError && <span className="connection-banner-detail">{apiError}</span>}
+      </div>
+      <button type="button" className="button connection-retry-button" onClick={handleRetryNow}>
+        Retry Now
+      </button>
+    </div>
+  ) : null
+
   if (!currentUser) {
     return (
       <AuthPage
         connectionStatus={connectionStatus}
+        apiError={apiError}
         health={health}
         onAuthenticated={handleAuthenticated}
+        onRetry={handleRetryNow}
       />
     )
   }
@@ -230,10 +294,10 @@ function App() {
         <div className="topbar-right">
           {!apiError && health && (
             <span
-              className={`db-badge ${health.database_type === 'postgresql' ? 'db-badge-cloud' : 'db-badge-local'}`}
-              title={`Active database: ${health.database_type}`}
+              className={`db-badge ${health.database === 'postgresql' ? 'db-badge-cloud' : 'db-badge-local'}`}
+              title={`Active database: ${health.database}`}
             >
-              {health.database_type === 'postgresql' ? 'Cloud DB Connected' : 'Temporary Local DB'}
+              {health.database === 'postgresql' ? 'Cloud DB Connected' : 'Temporary Local DB'}
             </span>
           )}
           <div className="store-indicator">
@@ -266,19 +330,13 @@ function App() {
 
       <main>
         {loading ? (
-          <div className="page-content"><p role="status">{connectionStatus || 'Connecting to the shop database...'}</p></div>
-        ) : apiError ? (
-          <div className="page-content">
-            <p className="form-error" role="alert">Could not connect to the backend: {apiError}. Make sure the backend server is running.</p>
-            <button type="button" className="button button-primary" onClick={() => {
-              setApiError('')
-              setLoading(true)
-              setRetryCount((current) => current + 1)
-            }}>Retry connection</button>
+          <div className="page-content app-loading">
+            {connectionBanner || <p role="status">Connecting to the shop database...</p>}
           </div>
         ) : (
           <>
-            {health && health.database_type !== 'postgresql' && (
+            {connectionBanner}
+            {health && health.database !== 'postgresql' && (
               <div className="db-warning-banner" role="alert">
                 <strong>Warning: Using Temporary Local Storage</strong>
                 <span>
@@ -286,9 +344,9 @@ function App() {
                 </span>
               </div>
             )}
-            {(connectionStatus || syncing) && (
+            {!connectionBanner && syncing && (
               <p className="status-message" role="status">
-                {connectionStatus || 'Syncing with the shop database…'}
+                Syncing with the shop database…
               </p>
             )}
             {isHost ? (

@@ -60,7 +60,10 @@ def create_db_engine(database_url: str):
     return create_engine(
         normalized_url,
         pool_pre_ping=True,
-        pool_recycle=300,
+        pool_recycle=240,
+        pool_size=5,
+        max_overflow=10,
+        connect_args={"connect_timeout": 10},
     )
 
 
