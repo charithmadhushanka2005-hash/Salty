@@ -65,7 +65,7 @@ function App() {
     try {
       if (currentUser.role === 'host') {
         const [nextOverview, nextHealth] = await Promise.all([
-          api.getHostOverview(),
+          api.fetchHostOverview(),
           api.getHealth(),
         ])
         if (api.getStoredAuthToken() !== sessionToken) return
@@ -93,6 +93,21 @@ function App() {
   const userId = currentUser?.id ?? null
   const userRole = currentUser?.role ?? null
 
+  const handleShopDeleted = useCallback((shopId: number) => {
+    setHostOverview((current) => {
+      if (!current) return current
+      const deletedShop = current.shops.find((shop) => shop.id === shopId)
+      if (!deletedShop) return current
+      return {
+        ...current,
+        total_shops: Math.max(0, current.total_shops - 1),
+        total_stock_items: Math.max(0, current.total_stock_items - deletedShop.stock_count),
+        total_bills: Math.max(0, current.total_bills - deletedShop.bill_count),
+        shops: current.shops.filter((shop) => shop.id !== shopId),
+      }
+    })
+  }, [])
+
   useEffect(() => {
     let active = true
 
@@ -108,7 +123,7 @@ function App() {
     }
 
     if (userRole === 'host') {
-      Promise.all([api.getCurrentUser(), api.getHostOverview(), api.getHealth()])
+      Promise.all([api.fetchCurrentUser(), api.fetchHostOverview(), api.getHealth()])
         .then(([verifiedUser, nextOverview, nextHealth]) => {
           if (!active) return
           setCurrentUser(verifiedUser)
@@ -125,7 +140,7 @@ function App() {
           if (active) setLoading(false)
         })
     } else {
-      Promise.all([api.getCurrentUser(), api.getStock(), api.getWorkers(), api.getBills(), api.getHealth()])
+      Promise.all([api.fetchCurrentUser(), api.getStock(), api.getWorkers(), api.getBills(), api.getHealth()])
         .then(([verifiedUser, nextStock, nextWorkers, nextBills, nextHealth]) => {
           if (!active) return
           setCurrentUser(verifiedUser)
@@ -281,6 +296,8 @@ function App() {
                 user={currentUser}
                 overview={hostOverview}
                 onRefresh={refreshData}
+                onLogout={handleLogout}
+                onShopDeleted={handleShopDeleted}
               />
             ) : (
               <>

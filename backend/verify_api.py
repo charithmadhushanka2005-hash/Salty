@@ -1,3 +1,4 @@
+import os
 import tempfile
 import unittest
 from datetime import datetime
@@ -668,10 +669,12 @@ class BackendApiTests(unittest.TestCase):
         self.assertEqual(bill_b.status_code, 201)
         self.assertEqual(bill_b.json()["bill_number"], "BILL-1001")
 
-        # Host account (0768295010 / 1234@pass) can log in and view /api/host/overview
+        # The configured host account can log in and view /api/host/overview.
+        host_admin_password = os.getenv("HOST_ADMIN_PASSWORD")
+        self.assertTrue(host_admin_password, "Set HOST_ADMIN_PASSWORD to run the host login test.")
         host_login = self.client.post(
             "/api/auth/login",
-            json={"phone_number": "0768295010", "password": "1234@pass"},
+            json={"phone_number": "0768295010", "password": host_admin_password},
         )
         self.assertEqual(host_login.status_code, 200, host_login.text)
         self.assertEqual(host_login.json()["user"]["role"], "host")
@@ -680,8 +683,10 @@ class BackendApiTests(unittest.TestCase):
         self.assertEqual(overview.status_code, 200, overview.text)
         overview_data = overview.json()
         self.assertEqual(overview_data["total_shops"], 2)
+        self.assertEqual(overview_data["total_stock_items"], 2)
         self.assertEqual(overview_data["total_bills"], 2)
         self.assertEqual(len(overview_data["shops"]), 2)
+        self.assertTrue(all(shop["worker_count"] == 1 for shop in overview_data["shops"]))
         self.assertNotIn("password_hash", overview_data)
         self.assertNotIn("password_hash", overview_data["shops"][0])
 
@@ -698,6 +703,29 @@ class BackendApiTests(unittest.TestCase):
             [entry["code"] for entry in backup_b.json()["stock_items"]],
             ["sh001"],
         )
+
+        self.assertEqual(
+            self.client.delete(
+                f"/api/host/shops/{host_login.json()['user']['id']}",
+                headers=host_headers,
+            ).status_code,
+            400,
+        )
+        deletion = self.client.delete(
+            f"/api/host/shops/{reg_b.json()['user']['id']}",
+            headers=host_headers,
+        )
+        self.assertEqual(deletion.status_code, 204, deletion.text)
+        with self.test_sessions() as db:
+            self.assertEqual(db.query(ShopAccount).filter(ShopAccount.id == reg_b.json()["user"]["id"]).count(), 0)
+            self.assertEqual(db.query(StockItem).filter(StockItem.id == item_b.json()["id"]).count(), 0)
+            self.assertEqual(db.query(Worker).filter(Worker.id == worker_b.json()["id"]).count(), 0)
+            self.assertEqual(db.query(Bill).filter(Bill.id == bill_b.json()["id"]).count(), 0)
+            self.assertEqual(db.query(BillItem).filter(BillItem.bill_id == bill_b.json()["id"]).count(), 0)
+            self.assertEqual(db.query(ShopAccount).filter(ShopAccount.id == self.shop_id).count(), 1)
+            self.assertEqual(db.query(StockItem).filter(StockItem.id == shop_a_item["id"]).count(), 1)
+            self.assertEqual(db.query(Worker).filter(Worker.id == shop_a_worker["id"]).count(), 1)
+            self.assertEqual(db.query(Bill).filter(Bill.id == shop_a_bill.json()["id"]).count(), 1)
 
 
 if __name__ == "__main__":

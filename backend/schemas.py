@@ -127,13 +127,13 @@ class HostShopSummary(BaseModel):
     owner_name: str
     phone_number: str
     created_at: str
-    is_active: bool
     stock_count: int
+    worker_count: int
     bill_count: int
 
 
 class HostOverviewResponse(BaseModel):
     total_shops: int
-    active_shops: int
+    total_stock_items: int
     total_bills: int
     shops: List[HostShopSummary]

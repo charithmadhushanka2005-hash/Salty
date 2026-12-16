@@ -70,14 +70,14 @@ export interface HostShopSummary {
   owner_name: string
   phone_number: string
   created_at: string
-  is_active: boolean
   stock_count: number
+  worker_count: number
   bill_count: number
 }
 
 export interface HostOverview {
   total_shops: number
-  active_shops: number
+  total_stock_items: number
   total_bills: number
   shops: HostShopSummary[]
 }

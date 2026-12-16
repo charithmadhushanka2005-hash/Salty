@@ -26,7 +26,7 @@ class ShopAccount(Base):
     role = Column(String(20), nullable=False, default="owner")
     is_active = Column(Boolean, nullable=False, default=True)
     created_at = Column(
-        String(100),
+        String(50),
         nullable=False,
         default=lambda: datetime.now(timezone.utc).isoformat(),
     )

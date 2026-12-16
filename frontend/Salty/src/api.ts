@@ -22,6 +22,7 @@ export const AUTH_USER_STORAGE_KEY = 'salty_auth_user'
 const MAX_GET_RETRIES = 3
 const RETRY_DELAYS_MS = [3000, 6000, 10000]
 const REQUEST_TIMEOUT_MS = 10000
+const AUTH_REQUEST_TIMEOUT_MS = 45000
 const SLOW_REQUEST_THRESHOLD_MS = 1500
 const RETRYABLE_STATUS_CODES = new Set([502, 503, 504])
 
@@ -56,8 +57,9 @@ export function saveAuthSession(auth: AuthResponse): void {
   try {
     window.localStorage.setItem(AUTH_TOKEN_STORAGE_KEY, auth.access_token)
     window.localStorage.setItem(AUTH_USER_STORAGE_KEY, JSON.stringify(auth.user))
-  } catch {
-    // Ignore storage errors in restricted environments.
+  } catch (error) {
+    clearAuthSession()
+    throw new Error('Could not store your login session in this browser.', { cause: error })
   }
 }
 
@@ -111,7 +113,11 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
-async function fetchWithTimeout(url: string, init?: RequestInit): Promise<Response> {
+async function fetchWithTimeout(
+  url: string,
+  init?: RequestInit,
+  timeoutMs = REQUEST_TIMEOUT_MS,
+): Promise<Response> {
   if (init?.signal) {
     return fetch(url, {
       cache: 'no-store',
@@ -119,7 +125,7 @@ async function fetchWithTimeout(url: string, init?: RequestInit): Promise<Respon
     })
   }
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS)
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
   try {
     return await fetch(url, {
       cache: 'no-store',
@@ -207,17 +213,15 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
             ...(token ? { Authorization: `Bearer ${token}` } : {}),
             ...init?.headers,
           },
-        })
+        }, path.startsWith('/auth/login') || path.startsWith('/auth/register')
+          ? AUTH_REQUEST_TIMEOUT_MS
+          : REQUEST_TIMEOUT_MS)
 
         if (!response.ok) {
           if (canRetry && RETRYABLE_STATUS_CODES.has(response.status) && attempt < maxAttempts - 1) {
             throw new RetryableRequestError(`Server unavailable (${response.status}).`)
           }
-          if (
-            response.status === 401 &&
-            !path.startsWith('/auth/login') &&
-            !path.startsWith('/auth/register')
-          ) {
+          if (response.status === 401) {
             notifyUnauthorized()
           }
           const body = await response.json().catch(() => null) as ApiErrorResponse | null
@@ -389,6 +393,13 @@ export async function loginShop(input: {
   })
 }
 
+export async function loginUser(input: {
+  phone_number: string
+  password: string
+}): Promise<AuthResponse> {
+  return loginShop(input)
+}
+
 export async function registerShop(input: {
   shop_name: string
   owner_name: string
@@ -405,8 +416,20 @@ export async function getCurrentUser(): Promise<AuthUser> {
   return request<AuthUser>('/auth/me')
 }
 
+export async function fetchCurrentUser(): Promise<AuthUser> {
+  return getCurrentUser()
+}
+
 export async function getHostOverview(): Promise<HostOverview> {
   return request<HostOverview>('/host/overview')
+}
+
+export async function fetchHostOverview(): Promise<HostOverview> {
+  return getHostOverview()
+}
+
+export async function deleteShopAsHost(shopId: number): Promise<void> {
+  await request<void>(`/host/shops/${shopId}`, { method: 'DELETE' })
 }
 
 export async function getHealth(): Promise<HealthStatus> {

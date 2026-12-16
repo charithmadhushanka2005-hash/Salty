@@ -17,11 +17,11 @@ python -m venv venv
 .\venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
 $env:JWT_SECRET_KEY = "local-development-only-change-before-deploy"
-$env:HOST_ADMIN_PASSWORD = "1234@pass"
+$env:HOST_ADMIN_PASSWORD = "<choose-a-local-host-password>"
 uvicorn main:app --reload
 ```
 
-The API is available at `http://localhost:8000`. On first startup, it creates `backend\store.db`, its tables, and a host admin account. New shop accounts start with empty inventory and worker lists. For local development, the default host phone number is `0768295010`; the password is `1234@pass` unless `HOST_ADMIN_PASSWORD` is set.
+Replace the host password placeholder with a private password before starting the API. The API is available at `http://localhost:8000`. On first startup, it creates `backend\store.db`, its tables, and a host admin account. New shop accounts start with empty inventory and worker lists. The host phone number is `0768295010`; the host password must be supplied through `HOST_ADMIN_PASSWORD` and is never stored in source code.
 
 In a second terminal at the project root, start the frontend:
 
@@ -39,6 +39,7 @@ Install the test-only dependency and run the automated API tests from `backend`:
 
 ```powershell
 python -m pip install -r requirements-test.txt
+$env:HOST_ADMIN_PASSWORD = "<same-local-host-password>"
 python verify_api.py
 ```
 
@@ -66,7 +67,7 @@ The `--confirm` flag is required to reduce accidental data loss. Back up `store.
    npm run build
    ```
 
-   Publish the generated `frontend\Salty\dist` directory to a static web host configured for HTTPS and SPA fallback to `index.html`. The Vite variable is embedded at build time; rebuilding is required when the API URL changes. `frontend\Salty\.env.example` documents the local default. Vite environment variables are public client configuration—never put secrets in them.
+   Publish the generated `frontend\Salty\dist` directory to a static web host configured for HTTPS and SPA fallback to `index.html`. When the frontend and API share an origin (for example, through a Render web service), the production default `/api` is sufficient. For a separately hosted API, set `VITE_API_URL` to its public API base URL, including `/api`, before building. The Vite variable is embedded at build time; rebuilding is required when the API URL changes. Vite environment variables are public client configuration—never put secrets in them.
 
 2. **Configure and run the backend.** Install `backend\requirements.txt` in the server's Python environment, set `ALLOWED_ORIGINS` to the comma-separated, exact origins of the deployed frontend (scheme and hostname, no URL path), and start Uvicorn without reload mode. Example for PowerShell:
 
@@ -84,7 +85,7 @@ The `--confirm` flag is required to reduce accidental data loss. Back up `store.
 
 3. **Keep the database on persistent storage.** For production, set `DATABASE_URL` to a managed PostgreSQL connection string (the backend uses psycopg). SQLite is the local default and is stored at `backend\store.db` regardless of the server's working directory. If you use SQLite, ensure the backend process can write to the directory and that the hosting platform does not discard it during deploys. Back up persistent data regularly.
 
-The frontend API default is `http://localhost:8000/api`, suitable only for local development. Set `VITE_API_URL` to the reachable HTTPS API URL before a production build, and set `ALLOWED_ORIGINS` to the frontend's production origin. `APP_ENV=production` requires both `JWT_SECRET_KEY` and `HOST_ADMIN_PASSWORD`; changing the host password environment value also updates the host account on startup.
+The frontend API default is `http://localhost:8000/api` in development and `/api` in production. Set `VITE_API_URL` only when the production API is hosted on another origin, and set `ALLOWED_ORIGINS` to the frontend's production origin. `HOST_ADMIN_PASSWORD` is required at startup; in production, also configure `JWT_SECRET_KEY` in the hosting provider's secret manager. Changing the host password environment value updates the host account.
 
 ## Authentication and tenant isolation
 

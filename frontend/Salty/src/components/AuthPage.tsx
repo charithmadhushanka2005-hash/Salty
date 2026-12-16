@@ -54,7 +54,7 @@ export default function AuthPage({
     setSubmitting(true)
     try {
       const auth = tab === 'login'
-        ? await api.loginShop({
+        ? await api.loginUser({
           phone_number: trimmedPhone,
           password,
         })
@@ -197,7 +197,7 @@ export default function AuthPage({
             {submitting
               ? (connectionStatus || 'Connecting to server...')
               : tab === 'login'
-                ? 'Log In to My Shop'
+                  ? 'Log In'
                 : 'Create Shop Account'}
           </button>
         </form>

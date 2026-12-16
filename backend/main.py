@@ -55,40 +55,60 @@ CATEGORY_PREFIXES = {
     "Others": "ot",
 }
 
-APP_ENV = os.getenv("APP_ENV", "development").strip().lower()
 HOST_ADMIN_PASSWORD = os.getenv("HOST_ADMIN_PASSWORD")
-if not HOST_ADMIN_PASSWORD:
-    if APP_ENV == "production":
-        raise RuntimeError("HOST_ADMIN_PASSWORD must be configured in production.")
-    HOST_ADMIN_PASSWORD = "1234@pass"
 
 
 def ensure_host_account() -> None:
+    if not HOST_ADMIN_PASSWORD or not HOST_ADMIN_PASSWORD.strip():
+        raise RuntimeError(
+            "HOST_ADMIN_PASSWORD must be configured before the host account can be initialized."
+        )
+    if len(HOST_ADMIN_PASSWORD.encode("utf-8")) > 72:
+        raise RuntimeError("HOST_ADMIN_PASSWORD must not exceed bcrypt's 72-byte limit.")
+
     db = next(get_db())
     try:
-        existing_host = (
+        host_account = (
             db.query(ShopAccount)
             .filter(ShopAccount.phone_number == "0768295010")
             .first()
         )
-        if existing_host is None:
-            db.add(
-                ShopAccount(
-                    shop_name="Salty Hosting Admin",
-                    owner_name="Charith Madhushanka",
-                    phone_number="0768295010",
-                    password_hash=hash_password(HOST_ADMIN_PASSWORD),
-                    role="host",
-                    is_active=True,
-                )
+        is_new = host_account is None
+        if host_account is None:
+            host_account = ShopAccount(
+                shop_name="Salty Hosting Admin",
+                owner_name="Charith Madhushanka",
+                phone_number="0768295010",
+                password_hash=hash_password(HOST_ADMIN_PASSWORD),
+                role="host",
+                is_active=True,
             )
+            db.add(host_account)
+
+        def configure_account(account: ShopAccount) -> None:
+            account.shop_name = "Salty Hosting Admin"
+            account.owner_name = "Charith Madhushanka"
+            account.role = "host"
+            account.is_active = True
+            if not verify_password(HOST_ADMIN_PASSWORD, account.password_hash):
+                account.password_hash = hash_password(HOST_ADMIN_PASSWORD)
+
+        if not is_new:
+            configure_account(host_account)
+        try:
             db.commit()
-        elif (
-            existing_host.role == "host"
-            and os.getenv("HOST_ADMIN_PASSWORD")
-            and not verify_password(HOST_ADMIN_PASSWORD, existing_host.password_hash)
-        ):
-            existing_host.password_hash = hash_password(HOST_ADMIN_PASSWORD)
+        except IntegrityError:
+            db.rollback()
+            if not is_new:
+                raise
+            host_account = (
+                db.query(ShopAccount)
+                .filter(ShopAccount.phone_number == "0768295010")
+                .first()
+            )
+            if host_account is None:
+                raise
+            configure_account(host_account)
             db.commit()
     finally:
         db.close()
@@ -176,6 +196,11 @@ def register_shop(payload: ShopRegisterRequest, db: Session = Depends(get_db)):
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="Shop name, owner name, phone number, and password are required.",
         )
+    if len(payload.password.encode("utf-8")) > 72:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Password must not exceed bcrypt's 72-byte limit.",
+        )
 
     existing = (
         db.query(ShopAccount)
@@ -249,16 +274,24 @@ def get_host_overview(
     owner_shops = (
         db.query(ShopAccount)
         .filter(ShopAccount.role == "owner")
-        .order_by(ShopAccount.id.desc())
+        .order_by(ShopAccount.created_at.desc(), ShopAccount.id.desc())
         .all()
     )
     stock_counts = dict(
         db.query(StockItem.shop_id, func.count(StockItem.id))
+        .filter(StockItem.shop_id.in_([shop.id for shop in owner_shops]))
         .group_by(StockItem.shop_id)
+        .all()
+    )
+    worker_counts = dict(
+        db.query(Worker.shop_id, func.count(Worker.id))
+        .filter(Worker.shop_id.in_([shop.id for shop in owner_shops]))
+        .group_by(Worker.shop_id)
         .all()
     )
     bill_counts = dict(
         db.query(Bill.shop_id, func.count(Bill.id))
+        .filter(Bill.shop_id.in_([shop.id for shop in owner_shops]))
         .group_by(Bill.shop_id)
         .all()
     )
@@ -269,18 +302,56 @@ def get_host_overview(
             owner_name=shop.owner_name,
             phone_number=shop.phone_number,
             created_at=shop.created_at,
-            is_active=shop.is_active,
             stock_count=int(stock_counts.get(shop.id, 0)),
+            worker_count=int(worker_counts.get(shop.id, 0)),
             bill_count=int(bill_counts.get(shop.id, 0)),
         )
         for shop in owner_shops
     ]
     return HostOverviewResponse(
         total_shops=len(owner_shops),
-        active_shops=sum(1 for shop in owner_shops if shop.is_active),
-        total_bills=db.query(Bill).count(),
+        total_stock_items=sum(stock_counts.values()),
+        total_bills=sum(bill_counts.values()),
         shops=summaries,
     )
+
+
+@app.delete("/api/host/shops/{shop_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_shop_as_host(
+    shop_id: int,
+    current_shop: ShopAccount = Depends(require_host),
+    db: Session = Depends(get_db),
+):
+    shop = db.query(ShopAccount).filter(ShopAccount.id == shop_id).first()
+    if shop is None:
+        raise HTTPException(status_code=404, detail="Shop account not found.")
+    if shop.role == "host" or shop.id == current_shop.id:
+        raise HTTPException(status_code=400, detail="Host accounts cannot be deleted.")
+
+    try:
+        bill_ids = [
+            bill_id
+            for (bill_id,) in db.query(Bill.id).filter(Bill.shop_id == shop.id).all()
+        ]
+        if bill_ids:
+            db.query(BillItem).filter(BillItem.bill_id.in_(bill_ids)).delete(
+                synchronize_session=False
+            )
+        db.query(Bill).filter(Bill.shop_id == shop.id).delete(
+            synchronize_session=False
+        )
+        db.query(StockItem).filter(StockItem.shop_id == shop.id).delete(
+            synchronize_session=False
+        )
+        db.query(Worker).filter(Worker.shop_id == shop.id).delete(
+            synchronize_session=False
+        )
+        db.delete(shop)
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 def next_item_code(db: Session, shop_id: int, category: str) -> str:
