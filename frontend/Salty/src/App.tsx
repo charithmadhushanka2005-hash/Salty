@@ -16,6 +16,7 @@ function App() {
   const [stock, setStock] = useState<StockItem[]>([])
   const [workers, setWorkers] = useState<Worker[]>([])
   const [bills, setBills] = useState<Bill[]>([])
+  const [health, setHealth] = useState<api.HealthStatus | null>(null)
   const [loading, setLoading] = useState(true)
   const [apiError, setApiError] = useState('')
   const [retryCount, setRetryCount] = useState(0)
@@ -27,14 +28,16 @@ function App() {
   const refreshData = useCallback(async () => {
     setSyncing(true)
     try {
-      const [nextStock, nextWorkers, nextBills] = await Promise.all([
+      const [nextStock, nextWorkers, nextBills, nextHealth] = await Promise.all([
         api.getStock(),
         api.getWorkers(),
         api.getBills(),
+        api.getHealth(),
       ])
       setStock(nextStock)
       setWorkers(nextWorkers)
       setBills(nextBills)
+      setHealth(nextHealth)
       setApiError('')
     } finally {
       setSyncing(false)
@@ -43,12 +46,13 @@ function App() {
 
   useEffect(() => {
     let active = true
-    Promise.all([api.getStock(), api.getWorkers(), api.getBills()])
-      .then(([nextStock, nextWorkers, nextBills]) => {
+    Promise.all([api.getStock(), api.getWorkers(), api.getBills(), api.getHealth()])
+      .then(([nextStock, nextWorkers, nextBills, nextHealth]) => {
         if (!active) return
         setStock(nextStock)
         setWorkers(nextWorkers)
         setBills(nextBills)
+        setHealth(nextHealth)
         setApiError('')
       })
       .catch((error: unknown) => {
@@ -105,6 +109,14 @@ function App() {
           ))}
         </nav>
         <div className="topbar-right">
+          {!apiError && health && (
+            <span
+              className={`db-badge ${health.database_type === 'postgresql' ? 'db-badge-cloud' : 'db-badge-local'}`}
+              title={`Active database: ${health.database_type}`}
+            >
+              {health.database_type === 'postgresql' ? 'Cloud DB Connected' : 'Temporary Local DB'}
+            </span>
+          )}
           <div className="store-indicator">
             <span className={`online-dot ${apiError ? 'offline' : ''}`} />
             <span>
@@ -137,6 +149,14 @@ function App() {
           </div>
         ) : (
           <>
+            {health && health.database_type !== 'postgresql' && (
+              <div className="db-warning-banner" role="alert">
+                <strong>Warning: Using Temporary Local Storage</strong>
+                <span>
+                  Shop data is currently saved in local SQLite instead of cloud PostgreSQL. Set <code>DATABASE_URL</code> in production to persist data permanently.
+                </span>
+              </div>
+            )}
             {(connectionStatus || syncing) && (
               <p className="sample-history-message" role="status">
                 {connectionStatus || 'Syncing with the shop database…'}

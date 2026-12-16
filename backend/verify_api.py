@@ -477,6 +477,81 @@ class BackendApiTests(unittest.TestCase):
         self.assertEqual(self.client.get("/api/stock").json(), [])
         self.assertEqual(self.client.get("/api/workers").json(), [])
 
+    def test_api_health_and_backup_export_report_counts_and_data(self):
+        worker = self.create_worker("Backup Worker")
+        item = self.create_stock(category="Shirts", name="Backup Shirt", price=1200, quantity=5)
+        bill_res = self.client.post(
+            "/api/bills",
+            json={
+                "customer_name": "Backup Customer",
+                "items": [
+                    {
+                        "item_code": item["code"],
+                        "quantity": 2,
+                        "selling_price": 1800,
+                        "worker_id": worker["id"],
+                    }
+                ],
+            },
+        )
+        self.assertEqual(bill_res.status_code, 201, bill_res.text)
+
+        health = self.client.get("/api/health")
+        self.assertEqual(health.status_code, 200, health.text)
+        health_data = health.json()
+        self.assertEqual(health_data["status"], "ok")
+        self.assertEqual(health_data["database_type"], "sqlite_temporary")
+        self.assertEqual(
+            health_data["counts"],
+            {"stock_items": 1, "workers": 1, "bills": 1},
+        )
+
+        root = self.client.get("/", headers={"Accept": "application/json"})
+        self.assertEqual(root.status_code, 200)
+        self.assertEqual(root.json()["database_type"], "sqlite_temporary")
+
+        backup = self.client.get("/api/backup/export")
+        self.assertEqual(backup.status_code, 200, backup.text)
+        self.assertIn("salty-store-backup-", backup.headers.get("content-disposition", ""))
+        backup_data = backup.json()
+        self.assertEqual(len(backup_data["stock_items"]), 1)
+        self.assertEqual(len(backup_data["workers"]), 1)
+        self.assertEqual(len(backup_data["bills"]), 1)
+        self.assertEqual(len(backup_data["bill_items"]), 1)
+        self.assertEqual(backup_data["stock_items"][0]["code"], item["code"])
+
+    def test_disable_auto_seed_and_safe_migrations_preserve_data(self):
+        import os
+        from sqlalchemy import inspect
+
+        with self.test_sessions() as db:
+            db.query(main.AppSetting).delete(synchronize_session=False)
+            db.commit()
+
+        prev_env = os.environ.get("DISABLE_AUTO_SEED")
+        os.environ["DISABLE_AUTO_SEED"] = "true"
+        try:
+            main.initialize_database()
+            self.assertEqual(self.client.get("/api/stock").json(), [])
+            self.assertEqual(self.client.get("/api/workers").json(), [])
+        finally:
+            if prev_env is None:
+                os.environ.pop("DISABLE_AUTO_SEED", None)
+            else:
+                os.environ["DISABLE_AUTO_SEED"] = prev_env
+
+        prev_migrations = database.SAFE_COLUMN_MIGRATIONS
+        database.SAFE_COLUMN_MIGRATIONS = (
+            ("stock_items", "audit_note_test", "VARCHAR(100) NOT NULL DEFAULT ''", "VARCHAR(100) NOT NULL DEFAULT ''"),
+        )
+        try:
+            database.run_safe_migrations(self.test_engine)
+            database.run_safe_migrations(self.test_engine)
+            columns = {col["name"] for col in inspect(self.test_engine).get_columns("stock_items")}
+            self.assertIn("audit_note_test", columns)
+        finally:
+            database.SAFE_COLUMN_MIGRATIONS = prev_migrations
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

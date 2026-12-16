@@ -15,7 +15,7 @@ from sqlalchemy import func, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session, joinedload
 
-from database import Base, engine, get_db
+from database import Base, engine, get_database_type, get_db, run_safe_migrations
 from models import AppSetting, Bill, BillItem, StockItem, Worker
 from schemas import (
     CATEGORIES,
@@ -45,6 +45,9 @@ CATEGORY_PREFIXES = {
 
 def initialize_database():
     Base.metadata.create_all(bind=engine)
+    run_safe_migrations(engine)
+    if os.getenv("DISABLE_AUTO_SEED", "").strip().lower() in {"1", "true", "yes", "on"}:
+        return
     db = next(get_db())
     try:
         seed_marker = db.query(AppSetting).filter_by(key="initial_sample_seed_complete").first()
@@ -121,6 +124,22 @@ app.add_middleware(
 )
 
 
+def build_health_payload(db: Session) -> dict:
+    try:
+        db.execute(text("SELECT 1"))
+    except SQLAlchemyError as error:
+        raise HTTPException(status_code=503, detail="Database is unavailable.") from error
+    return {
+        "status": "ok",
+        "database_type": get_database_type(engine),
+        "counts": {
+            "stock_items": db.query(StockItem).count(),
+            "workers": db.query(Worker).count(),
+            "bills": db.query(Bill).count(),
+        },
+    }
+
+
 @app.get("/health")
 def health_check(db: Session = Depends(get_db)):
     try:
@@ -128,6 +147,11 @@ def health_check(db: Session = Depends(get_db)):
     except SQLAlchemyError as error:
         raise HTTPException(status_code=503, detail="Database is unavailable.") from error
     return {"status": "ok"}
+
+
+@app.get("/api/health")
+def api_health_check(db: Session = Depends(get_db)):
+    return build_health_payload(db)
 
 
 def next_item_code(db: Session, category: str) -> str:
@@ -436,6 +460,74 @@ def seed_sample_bills(db: Session = Depends(get_db)):
     return {"bills_added": bills_added}
 
 
+@app.get("/api/backup/export")
+def export_database_backup(db: Session = Depends(get_db)):
+    now = datetime.now(timezone.utc)
+    filename = f"salty-store-backup-{now.strftime('%Y-%m-%d')}.json"
+    stock_items = db.query(StockItem).order_by(StockItem.id).all()
+    workers = db.query(Worker).order_by(Worker.id).all()
+    bills = db.query(Bill).order_by(Bill.id).all()
+    bill_items = db.query(BillItem).order_by(BillItem.id).all()
+
+    payload = {
+        "exported_at": now.isoformat(),
+        "database_type": get_database_type(engine),
+        "stock_items": [
+            {
+                "id": item.id,
+                "code": item.code,
+                "name": item.name,
+                "category": item.category,
+                "buying_price": item.buying_price,
+                "quantity": item.quantity,
+                "created_at": item.created_at.isoformat() if item.created_at else None,
+            }
+            for item in stock_items
+        ],
+        "workers": [
+            {
+                "id": worker.id,
+                "name": worker.name,
+                "is_active": worker.is_active,
+            }
+            for worker in workers
+        ],
+        "bills": [
+            {
+                "id": bill.id,
+                "bill_number": bill.bill_number,
+                "customer_name": bill.customer_name,
+                "created_at": bill.created_at,
+                "grand_total": bill.grand_total,
+            }
+            for bill in bills
+        ],
+        "bill_items": [
+            {
+                "id": line.id,
+                "bill_id": line.bill_id,
+                "stock_item_id": line.stock_item_id,
+                "item_code": line.item_code,
+                "item_name": line.item_name,
+                "category": line.category,
+                "quantity": line.quantity,
+                "buying_price": line.buying_price,
+                "selling_price": line.selling_price,
+                "worker_id": line.worker_id,
+                "worker_name": line.worker_name,
+            }
+            for line in bill_items
+        ],
+    }
+    return JSONResponse(
+        content=payload,
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
 STATIC_DIR = Path(
     os.getenv("STATIC_DIR", str(Path(__file__).resolve().parent / "static"))
 )
@@ -447,10 +539,16 @@ if STATIC_DIR.is_dir() and (STATIC_DIR / "index.html").is_file():
         app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
 
     @app.get("/{full_path:path}", include_in_schema=False)
-    def serve_frontend(full_path: str):
+    def serve_frontend(request: Request, full_path: str, db: Session = Depends(get_db)):
         if full_path == "api" or full_path.startswith("api/") or full_path == "health":
             raise HTTPException(status_code=404, detail="Not found.")
+        if full_path == "" and "text/html" not in request.headers.get("accept", "").lower():
+            return JSONResponse(content=build_health_payload(db))
         candidate = (static_root / full_path).resolve()
         if full_path and candidate.is_file() and candidate.is_relative_to(static_root):
             return FileResponse(candidate)
         return FileResponse(static_root / "index.html")
+else:
+    @app.get("/")
+    def root_status(db: Session = Depends(get_db)):
+        return build_health_payload(db)

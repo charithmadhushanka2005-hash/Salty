@@ -113,6 +113,16 @@ export interface SaleRequest {
   worker_id: string
 }
 
+export interface HealthStatus {
+  status: string
+  database_type: 'postgresql' | 'sqlite_temporary' | string
+  counts: {
+    stock_items: number
+    workers: number
+    bills: number
+  }
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const method = (init?.method ?? 'GET').toUpperCase()
   const canRetry = method === 'GET' && !init?.signal
@@ -300,4 +310,32 @@ export async function createBill(customerName: string, items: SaleRequest[]): Pr
 export async function seedSampleBills(): Promise<number> {
   const result = await request<{ bills_added: number }>('/bills/seed-sample', { method: 'POST' })
   return result.bills_added
+}
+
+export async function getHealth(): Promise<HealthStatus> {
+  return request<HealthStatus>('/health')
+}
+
+export async function downloadDatabaseBackup(): Promise<string> {
+  const response = await fetchWithTimeout(`${API_BASE_URL}/backup/export`)
+  if (!response.ok) {
+    throw new Error(`Backup download failed (${response.status}).`)
+  }
+  const disposition = response.headers.get('content-disposition') || ''
+  const match = /filename="?([^"]+)"?/i.exec(disposition)
+  const today = new Date().toISOString().slice(0, 10)
+  const filename = match?.[1] || `salty-store-backup-${today}.json`
+  const blob = await response.blob()
+  const objectUrl = URL.createObjectURL(blob)
+  try {
+    const link = document.createElement('a')
+    link.href = objectUrl
+    link.download = filename
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+  } finally {
+    URL.revokeObjectURL(objectUrl)
+  }
+  return filename
 }

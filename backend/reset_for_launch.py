@@ -6,6 +6,9 @@ from database import Base, DATABASE_URL, create_db_engine
 from models import AppSetting, Bill, BillItem, StockItem
 
 
+CONFIRMATION_PHRASE = "RESET STORE DATA"
+
+
 def reset_database(database_url: str = DATABASE_URL) -> tuple[int, int]:
     engine = create_db_engine(database_url)
     try:
@@ -47,6 +50,20 @@ def main():
     args = parser.parse_args()
     if not args.confirm:
         parser.error("Pass --confirm to permanently delete bills and stock.")
+
+    print(
+        "WARNING: This will permanently delete ALL bills, bill items, and stock items."
+    )
+    try:
+        typed = input(f'Type "{CONFIRMATION_PHRASE}" to continue: ').strip()
+    except (EOFError, KeyboardInterrupt):
+        print("\nAborted: no data was deleted.")
+        raise SystemExit(1)
+
+    if typed != CONFIRMATION_PHRASE:
+        print("Confirmation phrase did not match. Aborted without deleting any data.")
+        raise SystemExit(1)
+
     bills_deleted, stock_deleted = reset_database(args.database_url)
     print(
         f"Launch reset complete: deleted {bills_deleted} bill/bill-item records "

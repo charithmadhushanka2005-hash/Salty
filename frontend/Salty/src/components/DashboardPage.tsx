@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import * as api from '../api'
 import BillReceipt from './BillReceipt'
 import { CATEGORIES, type Bill, type Category, type Worker } from '../types'
 
@@ -310,6 +311,7 @@ export default function DashboardPage({ bills, workers, onLoadSampleHistory }: D
   const [selectedBill, setSelectedBill] = useState<Bill | null>(null)
   const [sampleMessage, setSampleMessage] = useState('')
   const [loadingSamples, setLoadingSamples] = useState(false)
+  const [downloadingBackup, setDownloadingBackup] = useState(false)
   const today = localDateKey(initialDate)
   const activeDate = validDateKey(selectedDate) ? selectedDate : today
   const activeMonth = validMonthKey(selectedMonth) ? selectedMonth : localMonthKey(initialDate)
@@ -437,6 +439,18 @@ export default function DashboardPage({ bills, workers, onLoadSampleHistory }: D
     }
   }
 
+  async function handleDownloadBackup() {
+    setDownloadingBackup(true)
+    try {
+      const filename = await api.downloadDatabaseBackup()
+      setSampleMessage(`Full database backup downloaded (${filename}).`)
+    } catch (error) {
+      setSampleMessage(error instanceof Error ? error.message : 'Could not download database backup.')
+    } finally {
+      setDownloadingBackup(false)
+    }
+  }
+
   return (
     <div className="page-content dashboard-page">
       <div className="page-heading dashboard-heading">
@@ -445,10 +459,16 @@ export default function DashboardPage({ bills, workers, onLoadSampleHistory }: D
           <h1>Dashboard</h1>
           <p className="heading-subtitle">Sales, profit and product performance for your shop.</p>
         </div>
-        <button type="button" className="button button-sample-history" onClick={loadSamples} disabled={loadingSamples}>
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v3m0 12v3M3 12h3m12 0h3M5.6 5.6l2.1 2.1m8.6 8.6 2.1 2.1m0-12.8-2.1 2.1m-8.6 8.6-2.1 2.1M8 12a4 4 0 1 0 8 0 4 4 0 0 0-8 0Z" /></svg>
-          {loadingSamples ? 'Loading sample history...' : 'Load sample sales history'}
-        </button>
+        <div className="dashboard-actions">
+          <button type="button" className="button button-backup" onClick={handleDownloadBackup} disabled={downloadingBackup}>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0-4-4m4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" /></svg>
+            {downloadingBackup ? 'Downloading backup...' : 'Download Full Backup'}
+          </button>
+          <button type="button" className="button button-sample-history" onClick={loadSamples} disabled={loadingSamples}>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v3m0 12v3M3 12h3m12 0h3M5.6 5.6l2.1 2.1m8.6 8.6 2.1 2.1m0-12.8-2.1 2.1m-8.6 8.6-2.1 2.1M8 12a4 4 0 1 0 8 0 4 4 0 0 0-8 0Z" /></svg>
+            {loadingSamples ? 'Loading sample history...' : 'Load sample sales history'}
+          </button>
+        </div>
       </div>
       {sampleMessage && <p className="sample-history-message" role="status">{sampleMessage}</p>}
 
