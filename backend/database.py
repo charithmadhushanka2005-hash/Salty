@@ -11,10 +11,12 @@ DATABASE_PATH = os.getenv("DATABASE_PATH", DEFAULT_DATABASE_PATH)
 
 
 def normalize_database_url(url: str) -> str:
-    """Convert legacy postgres:// URLs to SQLAlchemy's postgresql:// scheme."""
+    """Normalize PostgreSQL URLs to SQLAlchemy's postgresql+psycopg:// scheme."""
     trimmed = url.strip()
     if trimmed.startswith("postgres://"):
-        return trimmed.replace("postgres://", "postgresql://", 1)
+        return trimmed.replace("postgres://", "postgresql+psycopg://", 1)
+    if trimmed.startswith("postgresql://"):
+        return trimmed.replace("postgresql://", "postgresql+psycopg://", 1)
     return trimmed
 
 
