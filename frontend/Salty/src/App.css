@@ -1012,6 +1012,45 @@ select:focus {
   line-height: 1.5;
 }
 
+.checkout-phone-label,
+.completion-phone-label {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  color: #cbd5e1;
+  font-size: 10px;
+  font-weight: 600;
+  text-align: left;
+}
+
+.checkout-phone-label {
+  margin-top: 16px;
+}
+
+.checkout-phone-label input,
+.completion-phone-label input {
+  width: 100%;
+  height: 38px;
+  padding: 0 10px;
+  border: 1px solid #334155;
+  border-radius: 7px;
+  outline: none;
+  background: #0f172a;
+  color: #f8fafc;
+  font: inherit;
+  font-size: 11px;
+}
+
+.checkout-phone-label input:focus,
+.completion-phone-label input:focus {
+  border-color: #38bdf8;
+  box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.12);
+}
+
+.checkout-phone-label .optional-label {
+  color: #94a3b8;
+}
+
 .checkout-separator {
   height: 1px;
   margin-bottom: 13px;
@@ -1447,6 +1486,10 @@ select:focus {
     display: none;
   }
 
+  .checkout-phone-label {
+    grid-column: 1 / -1;
+  }
+
   .total-summary {
     grid-column: 3;
     grid-row: 1 / span 2;
@@ -1602,56 +1645,6 @@ select:focus {
 
   .receipt-meta {
     flex-direction: column;
-  }
-}
-
-@media print {
-  @page {
-    margin: 12mm;
-  }
-
-  body,
-  #root,
-  .app-shell {
-    width: 100%;
-    min-height: 0;
-    margin: 0;
-    background: #fff !important;
-  }
-
-  body * {
-    visibility: hidden !important;
-  }
-
-  .receipt-modal,
-  .receipt-modal * {
-    visibility: visible !important;
-  }
-
-  .modal-backdrop {
-    position: absolute;
-    inset: 0;
-    display: block;
-    padding: 0;
-    overflow: visible;
-    background: transparent;
-  }
-
-  .receipt-modal {
-    width: 100%;
-    max-width: none;
-    margin: 0;
-    border-radius: 0;
-    box-shadow: none;
-  }
-
-  .receipt-modal-toolbar,
-  .receipt-actions {
-    display: none !important;
-  }
-
-  .receipt-paper {
-    padding: 0;
   }
 }
 
@@ -2050,7 +2043,7 @@ select:focus {
   white-space: nowrap;
 }
 
-.button-reprint {
+.button-view-bill {
   min-height: 27px;
   padding: 0 8px;
   border-color: #e2def9;
@@ -2059,7 +2052,7 @@ select:focus {
   font-size: 9px;
 }
 
-.button-reprint:hover {
+.button-view-bill:hover {
   background: #f0edff;
 }
 
@@ -3014,7 +3007,7 @@ select:focus {
 .button-secondary,
 .button-cancel-worker,
 .button-edit-worker,
-.button-reprint {
+.button-view-bill {
   color: #cbd5e1 !important;
   background: #172235 !important;
   border: 1px solid #2a3b55 !important;
@@ -3023,7 +3016,7 @@ select:focus {
 .button-secondary:hover,
 .button-cancel-worker:hover,
 .button-edit-worker:hover,
-.button-reprint:hover {
+.button-view-bill:hover {
   color: #f8fafc !important;
   background: #1e2b40 !important;
   border-color: #3b82f6 !important;
@@ -3486,7 +3479,6 @@ select:focus {
   background: rgba(16, 185, 129, 0.14) !important;
 }
 
-#printable-receipt,
 .receipt-paper {
   color: #111827 !important;
   background: #fff !important;
@@ -3494,15 +3486,6 @@ select:focus {
   box-shadow: none !important;
 }
 
-#printable-receipt h1,
-#printable-receipt h2,
-#printable-receipt h3,
-#printable-receipt p,
-#printable-receipt span,
-#printable-receipt strong,
-#printable-receipt small,
-#printable-receipt td,
-#printable-receipt th,
 .receipt-paper h1,
 .receipt-paper h2,
 .receipt-paper h3,
@@ -3515,16 +3498,10 @@ select:focus {
   color: #111827 !important;
 }
 
-#printable-receipt .brand-mark,
 .receipt-paper .brand-mark {
   color: #fff !important;
 }
 
-#printable-receipt .receipt-brand > span,
-#printable-receipt .receipt-meta,
-#printable-receipt .receipt-table th,
-#printable-receipt .receipt-table td small,
-#printable-receipt .receipt-thanks,
 .receipt-paper .receipt-brand > span,
 .receipt-paper .receipt-meta,
 .receipt-paper .receipt-table th,
@@ -3533,9 +3510,6 @@ select:focus {
   color: #475569 !important;
 }
 
-#printable-receipt .receipt-table th,
-#printable-receipt .receipt-table td,
-#printable-receipt .receipt-title,
 .receipt-paper .receipt-table th,
 .receipt-paper .receipt-table td,
 .receipt-paper .receipt-title {
@@ -3543,8 +3517,6 @@ select:focus {
   background: #fff !important;
 }
 
-#printable-receipt .receipt-title span,
-#printable-receipt .receipt-grand-total strong,
 .receipt-paper .receipt-title span,
 .receipt-paper .receipt-grand-total strong {
   color: #111827 !important;
@@ -3553,67 +3525,6 @@ select:focus {
 .receipt-actions {
   background: #0d1322 !important;
   border-color: #1f2d44 !important;
-}
-
-@media print {
-  @page {
-    margin: 10mm;
-  }
-
-  html,
-  body,
-  #root,
-  .app-shell,
-  .modal-backdrop,
-  .receipt-modal,
-  #printable-receipt {
-    width: 100% !important;
-    min-width: 0 !important;
-    min-height: 0 !important;
-    margin: 0 !important;
-    padding: 0 !important;
-    color: #111827 !important;
-    background: #fff !important;
-    box-shadow: none !important;
-  }
-
-  #printable-receipt,
-  #printable-receipt * {
-    color: #111827 !important;
-    background-color: #fff !important;
-    border-color: #d1d5db !important;
-    text-shadow: none !important;
-    box-shadow: none !important;
-    -webkit-print-color-adjust: exact;
-    print-color-adjust: exact;
-  }
-
-  #printable-receipt .brand-mark {
-    color: #fff !important;
-    background: #111827 !important;
-  }
-
-  #printable-receipt .receipt-brand > span,
-  #printable-receipt .receipt-meta,
-  #printable-receipt .receipt-table th,
-  #printable-receipt .receipt-table td small,
-  #printable-receipt .receipt-thanks {
-    color: #475569 !important;
-  }
-
-  .receipt-modal-toolbar,
-  .receipt-actions {
-    display: none !important;
-  }
-
-  .worker-list-heading {
-    padding: 13px 14px;
-  }
-
-  .workers-note {
-    align-items: flex-start;
-    padding: 10px 14px;
-  }
 }
 
 .sales-history-panel {
@@ -3850,6 +3761,96 @@ select:focus {
   width: max-content;
 }
 
+.bill-completion-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: end;
+  gap: 18px 24px;
+  margin-bottom: 20px;
+  padding: 22px;
+  border-color: #1f2d44;
+  background: #111827;
+}
+
+.bill-completion-heading {
+  grid-column: 1;
+}
+
+.bill-completion-heading .eyebrow {
+  margin-bottom: 7px;
+  color: #34d399;
+}
+
+.bill-completion-heading h2 {
+  margin: 0;
+  color: #f8fafc;
+  font-size: 17px;
+  font-weight: 650;
+}
+
+.bill-completion-heading > p:last-child {
+  margin-top: 7px;
+  color: #94a3b8;
+  font-size: 11px;
+}
+
+.completion-phone-label {
+  max-width: 320px;
+}
+
+.bill-completion-actions {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 9px;
+}
+
+.bill-completion-actions .button {
+  min-height: 38px;
+  padding: 0 13px;
+  font-size: 10px;
+}
+
+.button-whatsapp {
+  border: 1px solid #059669 !important;
+  color: #fff !important;
+  background: #059669 !important;
+}
+
+.button-whatsapp:hover:not(:disabled) {
+  background: #047857 !important;
+}
+
+.button-sms {
+  border: 1px solid #0284c7 !important;
+  color: #fff !important;
+  background: #0284c7 !important;
+}
+
+.button-sms:hover:not(:disabled) {
+  background: #0369a1 !important;
+}
+
+.button-history-whatsapp {
+  border-color: rgba(5, 150, 105, 0.5);
+  color: #6ee7b7;
+}
+
+.button-history-whatsapp:hover {
+  border-color: #10b981;
+  color: #a7f3d0;
+}
+
+.button-history-sms {
+  border-color: rgba(2, 132, 199, 0.5);
+  color: #7dd3fc;
+}
+
+.button-history-sms:hover {
+  border-color: #0ea5e9;
+  color: #bae6fd;
+}
+
 .sales-history-table .history-empty {
   padding: 29px 12px;
   color: #94a3b8 !important;
@@ -3859,6 +3860,14 @@ select:focus {
 @media (max-width: 800px) {
   .sales-history-panel {
     padding: 18px 14px;
+  }
+
+  .bill-completion-card {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .completion-phone-label {
+    grid-column: 1;
   }
 
   .sales-history-header {
@@ -3877,6 +3886,22 @@ select:focus {
 }
 
 @media (max-width: 540px) {
+  .bill-completion-card {
+    padding: 18px 14px;
+  }
+
+  .bill-completion-heading h2 {
+    font-size: 15px;
+  }
+
+  .bill-completion-actions {
+    flex-direction: column;
+  }
+
+  .bill-completion-actions .button {
+    width: 100%;
+  }
+
   .sales-history-header h2 {
     font-size: 16px;
   }

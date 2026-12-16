@@ -67,6 +67,7 @@ class SaleItemCreate(BaseModel):
 
 class BillCreate(BaseModel):
     customer_name: str = Field(default="", max_length=200)
+    customer_phone: Optional[str] = Field(default=None, max_length=30)
     items: List[SaleItemCreate] = Field(min_length=1)
 
 
@@ -88,6 +89,7 @@ class BillResponse(BaseModel):
     id: int
     bill_number: str
     customer_name: str
+    customer_phone: Optional[str] = None
     created_at: str
     grand_total: float
     items: List[BillItemResponse]
@@ -159,6 +161,7 @@ class BackupBill(BaseModel):
     id: int = Field(gt=0)
     bill_number: str = Field(min_length=1, max_length=100)
     customer_name: str = Field(default="", max_length=255)
+    customer_phone: Optional[str] = Field(default=None, max_length=30)
     created_at: str = Field(min_length=1, max_length=100)
     grand_total: float = Field(ge=0, allow_inf_nan=False)
 

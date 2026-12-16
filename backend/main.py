@@ -393,6 +393,7 @@ def serialize_bill(bill: Bill) -> BillResponse:
         id=bill.id,
         bill_number=bill.bill_number,
         customer_name=bill.customer_name,
+        customer_phone=bill.customer_phone,
         created_at=bill.created_at,
         grand_total=bill.grand_total,
         items=[
@@ -708,6 +709,7 @@ def create_bill(
             shop_id=current_shop.id,
             bill_number=next_bill_number(db, current_shop.id),
             customer_name=payload.customer_name.strip(),
+            customer_phone=(payload.customer_phone or "").strip() or None,
             created_at=datetime.now(timezone.utc).isoformat(),
             grand_total=round(
                 sum(line.quantity * line.selling_price for line, _, _ in resolved), 2
@@ -838,6 +840,7 @@ def restore_database_backup(
                 shop_id=current_shop.id,
                 bill_number=bill_number,
                 customer_name=source_bill.customer_name.strip(),
+                customer_phone=(source_bill.customer_phone or "").strip() or None,
                 created_at=source_bill.created_at,
                 grand_total=source_bill.grand_total,
             )

@@ -93,6 +93,7 @@ class Bill(Base):
     )
     bill_number = Column(String(100), nullable=False, index=True)
     customer_name = Column(String(255), nullable=False, default="")
+    customer_phone = Column(String(30), nullable=True)
     created_at = Column(String(100), nullable=False)
     grand_total = Column(Float, nullable=False)
 

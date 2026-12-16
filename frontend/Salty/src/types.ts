@@ -44,6 +44,7 @@ export interface Bill {
   billNumber: string
   createdAt: string
   customerName: string
+  customerPhone?: string | null
   items: BillLineItem[]
   grandTotal: number
 }

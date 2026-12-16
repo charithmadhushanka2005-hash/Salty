@@ -19,7 +19,9 @@ DEFAULT_DATABASE_PATH = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "store.db"
 )
 DATABASE_PATH = os.getenv("DATABASE_PATH", DEFAULT_DATABASE_PATH)
-SAFE_COLUMN_MIGRATIONS: Sequence[Tuple[str, str, str, str]] = ()
+SAFE_COLUMN_MIGRATIONS: Sequence[Tuple[str, str, str, str]] = (
+    ("bills", "customer_phone", "VARCHAR(30)", "VARCHAR(30)"),
+)
 
 
 def normalize_database_url(url: str) -> str:

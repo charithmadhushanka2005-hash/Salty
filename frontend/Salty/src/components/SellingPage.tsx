@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import BillReceipt from './BillReceipt'
 import type { Bill, StockItem, Worker } from '../types'
 import * as api from '../api'
+import { openSmsBill, openWhatsAppBill } from '../utils/billMessaging'
 
 interface SellingPageProps {
   shopName: string
@@ -100,11 +101,12 @@ export default function SellingPage({
     ? defaultWorkerState
     : initialWorker
   const [customerName, setCustomerName] = useState('')
+  const [customerPhone, setCustomerPhone] = useState('')
+  const [completedBill, setCompletedBill] = useState<Bill | null>(null)
+  const [completedCustomerPhone, setCompletedCustomerPhone] = useState('')
   const [rows, setRows] = useState<DraftRow[]>([createRow(initialWorker)])
   const [errors, setErrors] = useState<Record<string, RowErrors>>({})
   const [receipt, setReceipt] = useState<Bill | null>(null)
-  const [receiptTitle, setReceiptTitle] = useState('Bill generated')
-  const [receiptDescription, setReceiptDescription] = useState('Your sale has been saved and stock updated.')
   const [submitError, setSubmitError] = useState('')
   const [reportError, setReportError] = useState('')
   const [savingBill, setSavingBill] = useState(false)
@@ -238,23 +240,27 @@ export default function SellingPage({
 
     setSavingBill(true)
     try {
-      const bill = await api.createBill(customerName.trim(), resolved.map(({ row, item, quantity, price }) => ({
-        item_code: item!.code,
-        quantity,
-        selling_price: price,
-        worker_id: row.workerId,
-      })))
-      setReceipt(bill)
-      setReceiptTitle('Bill generated')
-      setReceiptDescription('Your sale has been saved and stock updated.')
+      const bill = await api.createBill(
+        customerName.trim(),
+        customerPhone.trim(),
+        resolved.map(({ row, item, quantity, price }) => ({
+          item_code: item!.code,
+          quantity,
+          selling_price: price,
+          worker_id: row.workerId,
+        })),
+      )
+      setCompletedBill(bill)
+      setCompletedCustomerPhone(customerPhone.trim())
       setCustomerName('')
+      setCustomerPhone('')
       setRows([createRow(defaultWorkerId)])
       setErrors({})
       setSubmitError('')
       try {
         await onRefresh()
       } catch (error) {
-        setReceiptDescription(`Bill saved, but the stock list could not be refreshed: ${error instanceof Error ? error.message : 'unknown error'}`)
+        setSubmitError(`Bill saved, but the stock list could not be refreshed: ${error instanceof Error ? error.message : 'unknown error'}`)
       }
     } catch (error) {
       setSubmitError(error instanceof Error ? error.message : 'Could not save this sale.')
@@ -344,6 +350,60 @@ export default function SellingPage({
         <p className="form-error" role="status">
           No active workers are available. Add a worker in Workers Information before generating a bill.
         </p>
+      )}
+
+      {completedBill && (
+        <section className="panel bill-completion-card" aria-labelledby="bill-completion-title">
+          <div className="bill-completion-heading">
+            <p className="eyebrow">BILL COMPLETED</p>
+            <h2 id="bill-completion-title">Bill Completed! Send bill to customer via WhatsApp or SMS?</h2>
+            <p>{completedBill.billNumber} · {formatMoney(completedBill.grandTotal)}</p>
+          </div>
+          <label className="completion-phone-label">
+            Customer Mobile Number
+            <input
+              type="tel"
+              autoComplete="tel"
+              maxLength={30}
+              placeholder="e.g. 077 123 4567"
+              value={completedCustomerPhone}
+              onChange={(event) => setCompletedCustomerPhone(event.target.value)}
+            />
+          </label>
+          <div className="bill-completion-actions">
+            <button
+              type="button"
+              className="button button-whatsapp"
+              onClick={() => openWhatsAppBill(completedBill, shopName, completedCustomerPhone)}
+            >
+              Send via WhatsApp
+            </button>
+            <button
+              type="button"
+              className="button button-sms"
+              onClick={() => openSmsBill(completedBill, shopName, completedCustomerPhone)}
+            >
+              Send via SMS
+            </button>
+            <button
+              type="button"
+              className="button button-secondary"
+              onClick={() => handleDownloadBillPdf(completedBill)}
+            >
+              Download Receipt PDF
+            </button>
+            <button
+              type="button"
+              className="button button-secondary"
+              onClick={() => {
+                setCompletedBill(null)
+                setCompletedCustomerPhone('')
+              }}
+            >
+              Start Next Bill
+            </button>
+          </div>
+        </section>
       )}
 
       <form className="sale-layout" onSubmit={generateBill} noValidate>
@@ -515,8 +575,19 @@ export default function SellingPage({
           <div className="checkout-separator" />
           <div className="summary-row"><span>Items</span><strong>{rows.reduce((sum, row) => sum + (Number.isInteger(Number(row.quantity)) ? Number(row.quantity) : 0), 0)} units</strong></div>
           <div className="summary-row total-summary"><span>Grand total</span><strong>{formatMoney(grandTotal)}</strong></div>
-          <button type="submit" className="button button-primary generate-button" disabled={workers.length === 0 || stock.length === 0 || savingBill}>
-            {savingBill ? 'Saving bill...' : 'Generate bill'} <span>→</span>
+          <label className="checkout-phone-label">
+            Customer Mobile Number <span className="optional-label">OPTIONAL</span>
+            <input
+              type="tel"
+              autoComplete="tel"
+              maxLength={30}
+              placeholder="e.g. 077 123 4567"
+              value={customerPhone}
+              onChange={(event) => setCustomerPhone(event.target.value)}
+            />
+          </label>
+          <button type="submit" className="button button-primary generate-button" disabled={workers.length === 0 || stock.length === 0 || savingBill || completedBill !== null}>
+            {savingBill ? 'Saving bill...' : 'Complete Bill'} <span>→</span>
           </button>
           <div className="secure-note">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3m-4 4v3" /></svg>
@@ -600,14 +671,10 @@ export default function SellingPage({
                       <button
                         type="button"
                         className="button button-history-receipt"
-                        aria-label={`View or reprint ${bill.billNumber}`}
-                        onClick={() => {
-                          setReceipt(bill)
-                          setReceiptTitle('Bill receipt')
-                          setReceiptDescription('Review or print this completed customer bill.')
-                        }}
+                        aria-label={`View bill ${bill.billNumber}`}
+                        onClick={() => setReceipt(bill)}
                       >
-                        View / Reprint
+                        View Bill
                       </button>
                       <button
                         type="button"
@@ -616,6 +683,22 @@ export default function SellingPage({
                         onClick={() => handleDownloadBillPdf(bill)}
                       >
                         Download Bill PDF
+                      </button>
+                      <button
+                        type="button"
+                        className="button button-history-receipt button-history-whatsapp"
+                        aria-label={`Send ${bill.billNumber} via WhatsApp`}
+                        onClick={() => openWhatsAppBill(bill, shopName, bill.customerPhone ?? '')}
+                      >
+                        WhatsApp
+                      </button>
+                      <button
+                        type="button"
+                        className="button button-history-receipt button-history-sms"
+                        aria-label={`Send ${bill.billNumber} via SMS`}
+                        onClick={() => openSmsBill(bill, shopName, bill.customerPhone ?? '')}
+                      >
+                        SMS
                       </button>
                     </div>
                   </td>
@@ -637,8 +720,8 @@ export default function SellingPage({
           shopName={shopName}
           ownerName={ownerName}
           shopPhoneNumber={shopPhoneNumber}
-          title={receiptTitle}
-          description={receiptDescription}
+          title="Bill receipt"
+          description="Review this completed customer bill."
           onClose={() => {
             setReceipt(null)
           }}

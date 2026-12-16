@@ -232,6 +232,7 @@ class BackendApiTests(unittest.TestCase):
             "/api/bills",
             json={
                 "customer_name": "Test customer",
+                "customer_phone": " 077 123 4567 ",
                 "items": [
                     {
                         "item_code": shirt["code"],
@@ -250,6 +251,7 @@ class BackendApiTests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 201, response.text)
         bill = response.json()
+        self.assertEqual(bill["customer_phone"], "077 123 4567")
         self.assertEqual(bill["grand_total"], 12600)
         profit = sum(
             (line["selling_price"] - line["buying_price"]) * line["quantity"]
@@ -541,6 +543,33 @@ class BackendApiTests(unittest.TestCase):
         backup_export = self.client.get("/api/backup/export")
         self.assertEqual(backup_export.status_code, 404)
 
+        restore = self.client.post(
+            "/api/backup/restore",
+            json={
+                "stock_items": [],
+                "workers": [],
+                "bills": [
+                    {
+                        "id": 9001,
+                        "bill_number": "BILL-RESTORED",
+                        "customer_name": "Restored Customer",
+                        "customer_phone": " 071 234 5678 ",
+                        "created_at": "2025-01-01T10:00:00+00:00",
+                        "grand_total": 0,
+                    }
+                ],
+                "bill_items": [],
+            },
+        )
+        self.assertEqual(restore.status_code, 200, restore.text)
+        self.assertEqual(restore.json()["restored_bills"], 1)
+        restored_bill = next(
+            bill
+            for bill in self.client.get("/api/bills").json()
+            if bill["bill_number"] == "BILL-RESTORED"
+        )
+        self.assertEqual(restored_bill["customer_phone"], "071 234 5678")
+
     def test_api_health_retries_operational_error_once(self):
         class RecoveringSession:
             def __init__(self, fail_on_attempt):
@@ -611,6 +640,14 @@ class BackendApiTests(unittest.TestCase):
             self.assertIn("audit_note_test", columns)
         finally:
             database.SAFE_COLUMN_MIGRATIONS = prev_migrations
+
+        with self.test_engine.begin() as connection:
+            connection.exec_driver_sql("ALTER TABLE bills DROP COLUMN customer_phone")
+        database.run_safe_migrations(self.test_engine)
+        migrated_bill_columns = {
+            col["name"] for col in inspect(self.test_engine).get_columns("bills")
+        }
+        self.assertIn("customer_phone", migrated_bill_columns)
 
         with self.test_engine.begin() as connection:
             connection.exec_driver_sql("DROP INDEX IF EXISTS ix_stock_items_shop_id_category")

@@ -51,7 +51,7 @@ export default function BillReceipt({
       if (event.target === event.currentTarget) onClose()
     }}>
       <section className="receipt-modal" role="dialog" aria-modal="true" aria-labelledby="receipt-title">
-        <div className="receipt-modal-toolbar no-print">
+        <div className="receipt-modal-toolbar">
           <div>
             <span className="receipt-check">✓</span>
             <div>
@@ -61,7 +61,7 @@ export default function BillReceipt({
           </div>
           <button type="button" className="icon-button" aria-label="Close receipt" onClick={onClose}>×</button>
         </div>
-        <div className="receipt-paper" id="printable-receipt">
+        <div className="receipt-paper">
           <div className="receipt-brand">
             <div className="brand-mark">{receiptBrand.slice(0, 1).toUpperCase()}</div>
             <strong>{receiptBrand.toUpperCase()}</strong>
@@ -86,17 +86,13 @@ export default function BillReceipt({
           <div className="receipt-grand-total"><span>Grand total</span><strong>{formatMoney(bill.grandTotal)}</strong></div>
           <p className="receipt-thanks">Thank you for shopping with us!</p>
         </div>
-        <div className="receipt-actions no-print">
+        <div className="receipt-actions">
           <button type="button" className="button button-secondary" onClick={onClose}>Done</button>
-          <button type="button" className="button button-primary" onClick={() => window.print()}>
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 8V3h10v5M7 17H5a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2m-10-4h10v8H7z" /></svg>
-            Print Receipt
-          </button>
           <button type="button" className="button button-primary" onClick={downloadReceipt}>
             Download Bill PDF
           </button>
         </div>
-        {pdfError && <p className="form-error no-print" role="alert">{pdfError}</p>}
+        {pdfError && <p className="form-error" role="alert">{pdfError}</p>}
       </section>
     </div>
   )

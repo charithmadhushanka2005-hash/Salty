@@ -827,7 +827,7 @@ export default function DashboardPage({
                       <td>{bill.customerName || 'Walk-in customer'}</td>
                       <td>{bill.items.reduce((quantity, item) => quantity + item.quantity, 0)} pcs</td>
                       <td className="align-right table-money">{formatMoney(dayBillIncomes.get(bill.billNumber) ?? 0)}</td>
-                      <td><button type="button" className="button button-reprint" onClick={() => setSelectedBill(bill)}>View / Print</button></td>
+                      <td><button type="button" className="button button-view-bill" onClick={() => setSelectedBill(bill)}>View Bill</button></td>
                     </tr>
                   ))}
                   {dayBills.length === 0 && <tr><td className="dashboard-empty" colSpan={6}>No bills were issued on this date.</td></tr>}
@@ -967,7 +967,7 @@ export default function DashboardPage({
           ownerName={ownerName}
           shopPhoneNumber={shopPhoneNumber}
           title="Bill receipt"
-          description="Review or print this completed customer bill."
+          description="Review this completed customer bill."
           onClose={() => setSelectedBill(null)}
         />
       )}
