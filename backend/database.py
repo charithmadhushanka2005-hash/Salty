@@ -385,6 +385,26 @@ def run_safe_migrations(target_engine) -> None:
 
     inspector = inspect(target_engine)
     with target_engine.begin() as connection:
+        for table_name, index_name, columns in (
+            (
+                "stock_items",
+                "ix_stock_items_shop_id_category",
+                "shop_id, category",
+            ),
+            (
+                "bills",
+                "ix_bills_shop_id_created_at",
+                "shop_id, created_at",
+            ),
+        ):
+            if inspector.has_table(table_name):
+                connection.execute(
+                    text(
+                        f'CREATE INDEX IF NOT EXISTS "{index_name}" '
+                        f'ON "{table_name}" ({columns})'
+                    )
+                )
+
         for table_name, column_name, postgres_type, sqlite_type in SAFE_COLUMN_MIGRATIONS:
             if not inspector.has_table(table_name):
                 continue

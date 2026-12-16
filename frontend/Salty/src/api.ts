@@ -202,6 +202,7 @@ export interface BackupRestoreSummary {
 
 async function fetchApiResponse(path: string, init?: RequestInit): Promise<Response> {
   const method = (init?.method ?? 'GET').toUpperCase()
+  const sessionToken = getStoredAuthToken()
   const canRetry =
     !init?.signal &&
     (method === 'GET' || (method === 'POST' && path === '/auth/login'))
@@ -216,12 +217,11 @@ async function fetchApiResponse(path: string, init?: RequestInit): Promise<Respo
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
       let response: Response
       try {
-        const token = getStoredAuthToken()
         response = await fetchWithTimeout(`${API_BASE_URL}${path}`, {
           ...init,
           headers: {
             'Content-Type': 'application/json',
-            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+            ...(sessionToken ? { Authorization: `Bearer ${sessionToken}` } : {}),
             ...init?.headers,
           },
         })
@@ -257,7 +257,11 @@ async function fetchApiResponse(path: string, init?: RequestInit): Promise<Respo
         connectionProblem = false
       }
       publishStatus()
-      if (response.status === 401) notifyUnauthorized()
+      if (
+        response.status === 401 &&
+        sessionToken &&
+        getStoredAuthToken() === sessionToken
+      ) notifyUnauthorized()
       return response
     }
     throw new Error('Could not reach the server.')

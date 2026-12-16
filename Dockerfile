@@ -20,7 +20,7 @@ WORKDIR /app
 COPY backend/requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY backend/ ./
+COPY backend/auth.py backend/database.py backend/main.py backend/models.py backend/schemas.py ./
 COPY --from=frontend-builder /frontend/dist ./static
 
 ENV PORT=8000

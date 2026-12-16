@@ -6,6 +6,7 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    Index,
     Integer,
     String,
     UniqueConstraint,
@@ -40,6 +41,7 @@ class StockItem(Base):
     __tablename__ = "stock_items"
     __table_args__ = (
         UniqueConstraint("shop_id", "code", name="uq_shop_item_code"),
+        Index("ix_stock_items_shop_id_category", "shop_id", "category"),
     )
 
     id = Column(Integer, primary_key=True, index=True)
@@ -79,6 +81,7 @@ class Bill(Base):
     __tablename__ = "bills"
     __table_args__ = (
         UniqueConstraint("shop_id", "bill_number", name="uq_shop_bill_number"),
+        Index("ix_bills_shop_id_created_at", "shop_id", "created_at"),
     )
 
     id = Column(Integer, primary_key=True, index=True)

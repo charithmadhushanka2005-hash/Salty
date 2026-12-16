@@ -9,11 +9,12 @@ from typing import List
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import func, text
 from sqlalchemy.exc import IntegrityError, OperationalError, SQLAlchemyError
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import Session, selectinload
 
 from auth import (
     create_access_token,
@@ -129,6 +130,7 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="Salty Retail API", lifespan=lifespan)
+app.add_middleware(GZipMiddleware, minimum_size=500)
 
 
 @app.exception_handler(RequestValidationError)
@@ -654,7 +656,7 @@ def list_bills(
     bills = (
         db.query(Bill)
         .filter(Bill.shop_id == current_shop.id)
-        .options(joinedload(Bill.items))
+        .options(selectinload(Bill.items))
         .all()
     )
     bills.sort(key=bill_timestamp, reverse=True)

@@ -619,6 +619,39 @@ class BackendApiTests(unittest.TestCase):
         finally:
             database.SAFE_COLUMN_MIGRATIONS = prev_migrations
 
+        with self.test_engine.begin() as connection:
+            connection.exec_driver_sql("DROP INDEX IF EXISTS ix_stock_items_shop_id_category")
+            connection.exec_driver_sql("DROP INDEX IF EXISTS ix_bills_shop_id_created_at")
+        database.run_safe_migrations(self.test_engine)
+
+        stock_indexes = {
+            index["name"]: tuple(index["column_names"])
+            for index in inspect(self.test_engine).get_indexes("stock_items")
+        }
+        bill_indexes = {
+            index["name"]: tuple(index["column_names"])
+            for index in inspect(self.test_engine).get_indexes("bills")
+        }
+        self.assertEqual(
+            stock_indexes.get("ix_stock_items_shop_id_category"),
+            ("shop_id", "category"),
+        )
+        self.assertEqual(
+            bill_indexes.get("ix_bills_shop_id_created_at"),
+            ("shop_id", "created_at"),
+        )
+
+    def test_large_api_responses_are_gzip_compressed(self):
+        for index in range(5):
+            self.create_stock(name=f"Compression test item {index} {'x' * 100}")
+
+        response = self.client.get(
+            "/api/stock",
+            headers={"Accept-Encoding": "gzip"},
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.headers.get("content-encoding"), "gzip")
+
     def test_multi_tenant_isolation_and_host_overview(self):
         # Unauthenticated requests to protected endpoints must return 401
         unauth_res = self.client.get("/api/stock", headers={"Authorization": ""})

@@ -16,7 +16,7 @@ cd backend
 python -m venv venv
 .\venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
-$env:JWT_SECRET_KEY = "local-development-only-change-before-deploy"
+$env:JWT_SECRET_KEY = (python -c "import secrets; print(secrets.token_urlsafe(32))")
 $env:HOST_ADMIN_PASSWORD = "<choose-a-local-host-password>"
 uvicorn main:app --reload
 ```
@@ -84,6 +84,8 @@ The `--confirm` flag is required to reduce accidental data loss. Back up `store.
    For production, run Uvicorn under your host's process manager and put it behind an HTTPS reverse proxy. Restrict network access to the API port as appropriate. Configure `ALLOWED_ORIGINS` in the hosting service environment; the development origins are used only when it is unset.
 
 3. **Keep the database on persistent storage.** For production, set `DATABASE_URL` to a managed PostgreSQL connection string (the backend uses psycopg). SQLite is the local default and is stored at `backend\store.db` regardless of the server's working directory. If you use SQLite, ensure the backend process can write to the directory and that the hosting platform does not discard it during deploys. Back up persistent data regularly.
+
+The Docker image contains only the backend runtime modules; local database files, API verification tools, and the manual reset utility are excluded from the build context and image.
 
 The frontend API default is `http://localhost:8000/api` in development and `/api` in production. Set `VITE_API_URL` only when the production API is hosted on another origin, and set `ALLOWED_ORIGINS` to the frontend's production origin. `HOST_ADMIN_PASSWORD` is required at startup; in production, also configure `JWT_SECRET_KEY` in the hosting provider's secret manager. Changing the host password environment value updates the host account.
 

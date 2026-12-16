@@ -33,13 +33,15 @@ export default function WorkersPage({
 
   const workerSales = useMemo(() => {
     const totals = new Map(workers.map((worker) => [worker.id, { quantity: 0, income: 0 }]))
+    const workersById = new Map(workers.map((worker) => [worker.id, worker]))
+    const workersByName = new Map(
+      workers.map((worker) => [worker.name.trim().toLowerCase(), worker]),
+    )
     for (const bill of bills) {
       for (const item of bill.items) {
-        const worker = workers.find((entry) =>
-          item.workerId
-            ? entry.id === item.workerId
-            : entry.name.trim().toLowerCase() === item.workerName?.trim().toLowerCase(),
-        )
+        const worker = item.workerId
+          ? workersById.get(item.workerId)
+          : workersByName.get(item.workerName?.trim().toLowerCase() ?? '')
         if (!worker) continue
         const total = totals.get(worker.id)!
         total.quantity += item.quantity

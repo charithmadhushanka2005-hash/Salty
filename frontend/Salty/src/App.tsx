@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import AuthPage from './components/AuthPage'
 import DashboardPage from './components/DashboardPage'
 import HostPortalPage from './components/HostPortalPage'
@@ -28,6 +28,7 @@ function App() {
   const [retryCount, setRetryCount] = useState(0)
   const [syncing, setSyncing] = useState(false)
   const [connectionStatus, setConnectionStatus] = useState(() => api.getConnectionStatus())
+  const apiErrorRef = useRef(apiError)
 
   const handleLogout = useCallback(() => {
     api.clearAuthSession()
@@ -46,15 +47,20 @@ function App() {
 
   useEffect(() => api.subscribeConnectionStatus(setConnectionStatus), [])
   useEffect(() => api.subscribeUnauthorized(handleLogout), [handleLogout])
+  useEffect(() => {
+    apiErrorRef.current = apiError
+  }, [apiError])
 
   const handleAuthenticated = useCallback((auth: AuthResponse) => {
     setStock([])
     setWorkers([])
     setBills([])
     setHostOverview(null)
+    setHealth(null)
     setApiError('')
     setPage('Selling Page')
     setLoading(true)
+    setSyncing(false)
     setCurrentUser(auth.user)
   }, [])
 
@@ -116,16 +122,17 @@ function App() {
 
   useEffect(() => {
     let active = true
+    const sessionToken = api.getStoredAuthToken()
 
     if (userId === null || userRole === null) {
       api.getHealth()
         .then((nextHealth) => {
-          if (!active) return
+          if (!active || api.getStoredAuthToken() !== sessionToken) return
           setHealth(nextHealth)
           setApiError('')
         })
         .catch((error: unknown) => {
-          if (active) {
+          if (active && api.getStoredAuthToken() === sessionToken) {
             setApiError(error instanceof Error ? error.message : 'Could not reach the server.')
           }
         })
@@ -135,24 +142,24 @@ function App() {
     if (userRole === 'host') {
       Promise.all([api.fetchCurrentUser(), api.fetchHostOverview(), api.getHealth()])
         .then(([verifiedUser, nextOverview, nextHealth]) => {
-          if (!active) return
+          if (!active || api.getStoredAuthToken() !== sessionToken) return
           setCurrentUser(verifiedUser)
           setHostOverview(nextOverview)
           setHealth(nextHealth)
           setApiError('')
         })
         .catch((error: unknown) => {
-          if (active && api.getStoredAuthToken()) {
+          if (active && api.getStoredAuthToken() === sessionToken) {
             setApiError(error instanceof Error ? error.message : 'Could not load host portal.')
           }
         })
         .finally(() => {
-          if (active) setLoading(false)
+          if (active && api.getStoredAuthToken() === sessionToken) setLoading(false)
         })
     } else {
       Promise.all([api.fetchCurrentUser(), api.getStock(), api.getWorkers(), api.getBills(), api.getHealth()])
         .then(([verifiedUser, nextStock, nextWorkers, nextBills, nextHealth]) => {
-          if (!active) return
+          if (!active || api.getStoredAuthToken() !== sessionToken) return
           setCurrentUser(verifiedUser)
           setStock(nextStock)
           setWorkers(nextWorkers)
@@ -161,12 +168,12 @@ function App() {
           setApiError('')
         })
         .catch((error: unknown) => {
-          if (active && api.getStoredAuthToken()) {
+          if (active && api.getStoredAuthToken() === sessionToken) {
             setApiError(error instanceof Error ? error.message : 'Could not load shop data.')
           }
         })
         .finally(() => {
-          if (active) setLoading(false)
+          if (active && api.getStoredAuthToken() === sessionToken) setLoading(false)
         })
     }
 
@@ -174,25 +181,31 @@ function App() {
   }, [userId, userRole, retryCount])
 
   useEffect(() => {
-    if (userId === null) return
+    const sessionToken = api.getStoredAuthToken()
+    if (userId === null || !sessionToken) return
 
     let active = true
     let pingInProgress = false
 
     async function pingHealth() {
-      if (!active || document.visibilityState !== 'visible' || pingInProgress) return
+      if (
+        !active ||
+        api.getStoredAuthToken() !== sessionToken ||
+        document.visibilityState !== 'visible' ||
+        pingInProgress
+      ) return
       pingInProgress = true
       try {
         const nextHealth = await api.getHealth()
-        if (!active) return
+        if (!active || api.getStoredAuthToken() !== sessionToken) return
         setHealth(nextHealth)
-        if (apiError) {
+        if (apiErrorRef.current) {
           setApiError('')
           setLoading(true)
           setRetryCount((current) => current + 1)
         }
       } catch (error) {
-        if (active) {
+        if (active && api.getStoredAuthToken() === sessionToken) {
           setApiError(error instanceof Error ? error.message : 'Connection to the server was lost.')
         }
       } finally {
@@ -211,7 +224,7 @@ function App() {
       window.clearInterval(intervalId)
       document.removeEventListener('visibilitychange', handleVisibilityChange)
     }
-  }, [userId, apiError])
+  }, [userId])
 
   async function addWorker(name: string) {
     await api.createWorker(name)

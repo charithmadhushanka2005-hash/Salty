@@ -181,33 +181,42 @@ export default function SellingPage({ shopName, stock, workers, bills, onRefresh
   const [receiptDescription, setReceiptDescription] = useState('Your sale has been saved and stock updated.')
   const [submitError, setSubmitError] = useState('')
   const [savingBill, setSavingBill] = useState(false)
-  const [currentTime, setCurrentTime] = useState(() => new Date())
+  const [todayKey, setTodayKey] = useState(() => localDateKey(new Date()))
   const [selectedDate, setSelectedDate] = useState(() => localDateKey(new Date()))
   const previousToday = useRef<string | null>(null)
-  const todayKey = localDateKey(currentTime)
 
   const stockByCode = useMemo(
     () => new Map(stock.map((item) => [item.code.toLowerCase(), item])),
     [stock],
   )
+  const today = useMemo(() => {
+    const [year, month, day] = todayKey.split('-').map(Number)
+    return new Date(year, month - 1, day)
+  }, [todayKey])
   const historyDays = useMemo(
-    () => createHistoryDays(currentTime, bills),
-    [bills, currentTime],
+    () => createHistoryDays(today, bills),
+    [bills, today],
   )
   const selectedHistoryDay = historyDays.find((day) => day.key === selectedDate) ?? historyDays[0]
   const selectedDayBills = selectedHistoryDay.bills
-  const selectedDayGarments = selectedDayBills.reduce(
-    (total, bill) => total + bill.items.reduce((billTotal, item) => billTotal + item.quantity, 0),
-    0,
+  const selectedDayGarments = useMemo(
+    () => selectedDayBills.reduce(
+      (total, bill) => total + bill.items.reduce((billTotal, item) => billTotal + item.quantity, 0),
+      0,
+    ),
+    [selectedDayBills],
   )
 
   useEffect(() => {
-    const refreshCurrentTime = () => setCurrentTime(new Date())
-    const interval = window.setInterval(refreshCurrentTime, 60_000)
-    window.addEventListener('focus', refreshCurrentTime)
+    const refreshToday = () => {
+      const nextToday = localDateKey(new Date())
+      setTodayKey((current) => current === nextToday ? current : nextToday)
+    }
+    const interval = window.setInterval(refreshToday, 60_000)
+    window.addEventListener('focus', refreshToday)
     return () => {
       window.clearInterval(interval)
-      window.removeEventListener('focus', refreshCurrentTime)
+      window.removeEventListener('focus', refreshToday)
     }
   }, [])
 
@@ -222,11 +231,14 @@ export default function SellingPage({ shopName, stock, workers, bills, onRefresh
     }
   }, [historyDays, selectedDate, todayKey])
 
-  const grandTotal = rows.reduce((total, row) => {
-    const quantity = Number(row.quantity)
-    const price = Number(row.sellingPrice)
-    return total + (Number.isFinite(quantity) && Number.isFinite(price) ? quantity * price : 0)
-  }, 0)
+  const grandTotal = useMemo(
+    () => rows.reduce((total, row) => {
+      const quantity = Number(row.quantity)
+      const price = Number(row.sellingPrice)
+      return total + (Number.isFinite(quantity) && Number.isFinite(price) ? quantity * price : 0)
+    }, 0),
+    [rows],
+  )
 
   function getStockItem(code: string) {
     return stockByCode.get(code.trim().toLowerCase())

@@ -355,35 +355,52 @@ export default function DashboardPage({ shopName, bills, workers, onRefresh }: D
   const previousCategories = useMemo(() => categoryTotalsForBills(previousBills), [previousBills])
   const activeWorkers = useMemo(() => {
     const entries = new Map<string, WorkerAnalyticsEntry>()
+    const knownNames = new Set(
+      workers.map((worker) => worker.name.trim().toLowerCase()),
+    )
     for (const worker of workers) entries.set(worker.id, worker)
     for (const bill of periodBills) {
       for (const item of bill.items) {
         const name = item.workerName || 'Unassigned'
         if (item.workerId) {
           if (!entries.has(item.workerId)) entries.set(item.workerId, { id: item.workerId, name })
-        } else if (!workers.some((worker) => worker.name.trim().toLowerCase() === name.trim().toLowerCase())) {
+        } else if (!knownNames.has(name.trim().toLowerCase())) {
           entries.set(`legacy-${name.toLowerCase()}`, { name })
         }
       }
     }
     return [...entries.values()]
   }, [periodBills, workers])
-  const workerTotals = useMemo(() => activeWorkers.map((worker) => {
-    const metrics = emptyTotals()
+  const workerTotals = useMemo(() => {
+    const totalsByWorker = new Map<string, { name: string } & Totals>()
+    const workerIdByName = new Map<string, string>()
+    for (const worker of activeWorkers) {
+      const key = worker.id ? `id:${worker.id}` : `legacy:${worker.name.trim().toLowerCase()}`
+      totalsByWorker.set(key, { name: worker.name, ...emptyTotals() })
+      if (worker.id) workerIdByName.set(worker.name.trim().toLowerCase(), key)
+    }
+
     for (const bill of periodBills) {
       for (const item of bill.items) {
-        const matchesWorker = worker.id
-          ? item.workerId === worker.id ||
-            (!item.workerId && (item.workerName || 'Unassigned').trim().toLowerCase() === worker.name.trim().toLowerCase())
-          : !item.workerId && (item.workerName || 'Unassigned').trim().toLowerCase() === worker.name.trim().toLowerCase()
-        if (!matchesWorker) continue
+        const normalizedName = (item.workerName || 'Unassigned').trim().toLowerCase()
+        const key = item.workerId
+          ? `id:${item.workerId}`
+          : workerIdByName.get(normalizedName) ?? `legacy:${normalizedName}`
+        const metrics = totalsByWorker.get(key)
+        if (!metrics) continue
         metrics.quantity += item.quantity
         metrics.income += item.sellingPrice * item.quantity
         metrics.profit += (item.sellingPrice - item.buyingPrice) * item.quantity
       }
     }
-    return { name: worker.name, ...metrics, share: totals.income > 0 ? (metrics.income / totals.income) * 100 : 0 }
-  }).sort((a, b) => b.income - a.income), [activeWorkers, periodBills, totals.income])
+
+    return [...totalsByWorker.values()]
+      .map((metrics) => ({
+        ...metrics,
+        share: totals.income > 0 ? (metrics.income / totals.income) * 100 : 0,
+      }))
+      .sort((a, b) => b.income - a.income)
+  }, [activeWorkers, periodBills, totals.income])
   const risingProducts = useMemo(() => {
     return [...products]
       .map((product) => ({
@@ -411,8 +428,16 @@ export default function DashboardPage({ shopName, bills, workers, onRefresh }: D
     () => [...periodBills].sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
     [periodBills],
   )
-  const hasEstimatedCosts = periodBills.some((bill) =>
-    bill.items.some((item) => item.buyingPriceEstimated),
+  const dayBillIncomes = useMemo(
+    () => new Map(dayBills.map((bill) => [
+      bill.billNumber,
+      bill.items.reduce((income, item) => income + item.sellingPrice * item.quantity, 0),
+    ])),
+    [dayBills],
+  )
+  const hasEstimatedCosts = useMemo(
+    () => periodBills.some((bill) => bill.items.some((item) => item.buyingPriceEstimated)),
+    [periodBills],
   )
   const topCategory = categories[0]
   const profitMargin = totals.income > 0 ? (totals.profit / totals.income) * 100 : 0
@@ -605,7 +630,7 @@ export default function DashboardPage({ shopName, bills, workers, onRefresh }: D
                       <td>{new Date(bill.createdAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</td>
                       <td>{bill.customerName || 'Walk-in customer'}</td>
                       <td>{bill.items.reduce((quantity, item) => quantity + item.quantity, 0)} pcs</td>
-                      <td className="align-right table-money">{formatMoney(totalsForBills([bill]).income)}</td>
+                      <td className="align-right table-money">{formatMoney(dayBillIncomes.get(bill.billNumber) ?? 0)}</td>
                       <td><button type="button" className="button button-reprint" onClick={() => setSelectedBill(bill)}>View / Print</button></td>
                     </tr>
                   ))}
