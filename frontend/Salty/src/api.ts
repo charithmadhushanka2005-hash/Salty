@@ -5,6 +5,7 @@ import type {
   BillLineItem,
   Category,
   HostOverview,
+  PaymentMethod,
   StockItem,
   Worker,
 } from './types'
@@ -178,6 +179,9 @@ interface ApiBill {
   created_at: string
   customer_name: string
   customer_phone?: string | null
+  payment_method: PaymentMethod
+  card_commission_rate: number
+  card_commission_amount: number
   items: ApiBillItem[]
   grand_total: number
 }
@@ -322,6 +326,9 @@ function mapBill(bill: ApiBill): Bill {
     createdAt: bill.created_at,
     customerName: bill.customer_name,
     customerPhone: bill.customer_phone,
+    paymentMethod: bill.payment_method,
+    cardCommissionRate: bill.card_commission_rate,
+    cardCommissionAmount: bill.card_commission_amount,
     items: bill.items.map(mapBillItem),
     grandTotal: bill.grand_total,
   }
@@ -398,6 +405,7 @@ export async function getBills(): Promise<Bill[]> {
 export async function createBill(
   customerName: string,
   customerPhone: string,
+  paymentMethod: PaymentMethod,
   items: SaleRequest[],
 ): Promise<Bill> {
   const bill = await apiFetch<ApiBill>('/bills', {
@@ -405,6 +413,7 @@ export async function createBill(
     body: JSON.stringify({
       customer_name: customerName,
       customer_phone: customerPhone,
+      payment_method: paymentMethod,
       items: items.map((item) => ({
         ...item,
         worker_id: Number(item.worker_id),
@@ -445,6 +454,13 @@ export async function registerShop(input: {
 
 export async function getCurrentUser(): Promise<AuthUser> {
   return apiFetch<AuthUser>('/auth/me')
+}
+
+export async function updateShopSettings(cardCommissionRate: number): Promise<AuthUser> {
+  return apiFetch<AuthUser>('/shop/settings', {
+    method: 'PATCH',
+    body: JSON.stringify({ card_commission_rate: cardCommissionRate }),
+  })
 }
 
 export async function fetchCurrentUser(): Promise<AuthUser> {

@@ -754,7 +754,7 @@ select:focus {
 
 .sale-meta-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 16px;
   margin-top: 20px;
 }
@@ -1012,7 +1012,6 @@ select:focus {
   line-height: 1.5;
 }
 
-.checkout-phone-label,
 .completion-phone-label {
   display: flex;
   flex-direction: column;
@@ -1023,11 +1022,6 @@ select:focus {
   text-align: left;
 }
 
-.checkout-phone-label {
-  margin-top: 16px;
-}
-
-.checkout-phone-label input,
 .completion-phone-label input {
   width: 100%;
   height: 38px;
@@ -1041,14 +1035,9 @@ select:focus {
   font-size: 11px;
 }
 
-.checkout-phone-label input:focus,
 .completion-phone-label input:focus {
   border-color: #38bdf8;
   box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.12);
-}
-
-.checkout-phone-label .optional-label {
-  color: #94a3b8;
 }
 
 .checkout-separator {
@@ -1396,6 +1385,10 @@ select:focus {
     grid-template-columns: minmax(0, 1fr) 230px;
     gap: 14px;
   }
+
+  .sale-meta-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 @media (max-width: 800px) {
@@ -1484,10 +1477,6 @@ select:focus {
   .summary-row:not(.total-summary),
   .secure-note {
     display: none;
-  }
-
-  .checkout-phone-label {
-    grid-column: 1 / -1;
   }
 
   .total-summary {
@@ -3650,7 +3639,7 @@ select:focus {
 }
 
 .sales-history-table {
-  min-width: 930px;
+  min-width: 980px;
 }
 
 .sales-history-table th {
@@ -3881,7 +3870,7 @@ select:focus {
   }
 
   .sales-history-table {
-    min-width: 900px;
+    min-width: 980px;
   }
 }
 
@@ -4282,6 +4271,225 @@ select:focus {
   border: 0;
 }
 
+.payment-method-selector {
+  width: 100%;
+  margin: 16px 0 0;
+  padding: 0;
+  border: 0;
+  text-align: left;
+}
+
+.payment-method-selector legend {
+  margin-bottom: 8px;
+  color: #cbd5e1;
+  font-size: 10px;
+  font-weight: 650;
+}
+
+.payment-method-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+}
+
+.payment-method-option {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 55px;
+  padding: 8px;
+  border: 1px solid #334155;
+  border-radius: 8px;
+  background: #0f172a;
+  cursor: pointer;
+  transition: border-color 140ms ease, background 140ms ease;
+}
+
+.payment-method-option.active {
+  border-color: #38bdf8;
+  background: rgba(37, 99, 235, 0.13);
+}
+
+.payment-method-check {
+  flex: 0 0 17px;
+  width: 17px;
+  height: 17px;
+  display: grid;
+  place-items: center;
+  border: 1px solid #64748b;
+  border-radius: 50%;
+  color: transparent;
+  font-size: 10px;
+  line-height: 1;
+}
+
+.payment-method-option.active .payment-method-check {
+  border-color: #059669;
+  color: #fff;
+  background: #059669;
+}
+
+.payment-method-option input:focus-visible + .payment-method-check {
+  outline: 2px solid #38bdf8;
+  outline-offset: 3px;
+}
+
+.payment-method-option-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.payment-method-option-text strong {
+  color: #f8fafc;
+  font-size: 10px;
+}
+
+.payment-method-option-text small {
+  color: #94a3b8;
+  font-size: 8px;
+  white-space: nowrap;
+}
+
+.card-commission-estimate {
+  margin: 9px 0 0;
+  color: #fbbf24;
+  font-size: 9px;
+  line-height: 1.5;
+  text-align: left;
+}
+
+.payment-method-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 48px;
+  padding: 4px 7px;
+  border: 1px solid;
+  border-radius: 999px;
+  font-size: 8px;
+  font-weight: 750;
+  letter-spacing: 0.45px;
+  line-height: 1;
+}
+
+.payment-method-badge.card {
+  border-color: rgba(167, 139, 250, 0.42);
+  color: #c4b5fd;
+  background: rgba(124, 58, 237, 0.15);
+}
+
+.payment-method-badge.cash {
+  border-color: rgba(52, 211, 153, 0.35);
+  color: #6ee7b7;
+  background: rgba(16, 185, 129, 0.12);
+}
+
+.bank-commission-panel {
+  margin-bottom: 21px;
+  padding: 22px;
+  border-color: #1f2d44;
+  background: #111827;
+}
+
+.bank-commission-content {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 270px;
+  align-items: center;
+  gap: 20px;
+}
+
+.bank-commission-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.bank-commission-metrics article {
+  min-width: 0;
+  padding: 13px;
+  border: 1px solid #26354d;
+  border-radius: 9px;
+  background: #0f172a;
+}
+
+.bank-commission-metrics article span,
+.commission-rate-form > label {
+  display: block;
+  color: #94a3b8;
+  font-size: 9px;
+  font-weight: 600;
+}
+
+.bank-commission-metrics article strong {
+  display: block;
+  margin-top: 7px;
+  overflow: hidden;
+  color: #f8fafc;
+  font-size: 17px;
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bank-commission-metrics article:first-child strong {
+  color: #fbbf24;
+}
+
+.commission-rate-form {
+  padding: 13px;
+  border: 1px solid #26354d;
+  border-radius: 9px;
+  background: #0f172a;
+}
+
+.commission-rate-form > label {
+  margin-bottom: 8px;
+  color: #cbd5e1;
+}
+
+.commission-rate-controls {
+  display: flex;
+  gap: 8px;
+}
+
+.commission-rate-controls input {
+  min-width: 0;
+  width: 100%;
+  height: 38px;
+  padding: 0 9px;
+  border: 1px solid #334155;
+  border-radius: 7px;
+  outline: none;
+  color: #f8fafc;
+  background: #111827;
+  font: inherit;
+  font-size: 11px;
+}
+
+.commission-rate-controls input:focus {
+  border-color: #38bdf8;
+}
+
+.commission-rate-controls .button {
+  flex: 0 0 auto;
+  min-height: 38px;
+  padding: 0 11px;
+  font-size: 9px;
+}
+
+.commission-rate-form .form-error,
+.commission-rate-success {
+  margin: 8px 0 0;
+  font-size: 9px;
+}
+
+.commission-rate-success {
+  color: #6ee7b7;
+}
+
 .connection-banner {
   width: min(1120px, calc(100% - 32px));
   margin: 16px auto;
@@ -4370,5 +4578,22 @@ select:focus {
 
   .connection-retry-button {
     align-self: flex-start;
+  }
+}
+
+@media (max-width: 1050px) {
+  .bank-commission-content {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 800px) {
+  .payment-method-selector,
+  .card-commission-estimate {
+    grid-column: 1 / -1;
+  }
+
+  .bank-commission-metrics {
+    grid-template-columns: 1fr;
   }
 }

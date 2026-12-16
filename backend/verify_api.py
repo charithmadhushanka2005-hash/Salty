@@ -274,6 +274,107 @@ class BackendApiTests(unittest.TestCase):
         self.assertEqual(listed_stock[shirt["id"]]["quantity"], 4)
         self.assertEqual(listed_stock[denim["id"]]["quantity"], 5)
 
+    def test_card_commission_settings_and_historical_profit_snapshot(self):
+        self.assertEqual(self.shop_user["card_commission_rate"], 3.0)
+        profile = self.client.get("/api/auth/me")
+        self.assertEqual(profile.status_code, 200, profile.text)
+        self.assertEqual(profile.json()["card_commission_rate"], 3.0)
+
+        worker = self.create_worker()
+        item = self.create_stock(price=1000, quantity=5)
+        first_card_bill = self.client.post(
+            "/api/bills",
+            json={
+                "payment_method": "card",
+                "items": [
+                    {
+                        "item_code": item["code"],
+                        "quantity": 1,
+                        "selling_price": 2000,
+                        "worker_id": worker["id"],
+                    }
+                ],
+            },
+        )
+        self.assertEqual(first_card_bill.status_code, 201, first_card_bill.text)
+        first = first_card_bill.json()
+        self.assertEqual(first["payment_method"], "card")
+        self.assertEqual(first["grand_total"], 2000)
+        self.assertEqual(first["card_commission_rate"], 3.0)
+        self.assertEqual(first["card_commission_amount"], 60.0)
+
+        gross_income = first["grand_total"]
+        buying_cost = sum(
+            line["buying_price"] * line["quantity"] for line in first["items"]
+        )
+        bank_commission = first["card_commission_amount"]
+        self.assertEqual(gross_income, 2000)
+        self.assertEqual(bank_commission, 60)
+        self.assertEqual(gross_income - buying_cost - bank_commission, 940)
+
+        updated_settings = self.client.patch(
+            "/api/shop/settings",
+            json={"card_commission_rate": 5.0},
+        )
+        self.assertEqual(updated_settings.status_code, 200, updated_settings.text)
+        self.assertEqual(updated_settings.json()["card_commission_rate"], 5.0)
+        self.assertEqual(
+            self.client.patch(
+                "/api/shop/settings",
+                json={"card_commission_rate": 100.1},
+            ).status_code,
+            422,
+        )
+
+        second_card_bill = self.client.post(
+            "/api/bills",
+            json={
+                "payment_method": "card",
+                "items": [
+                    {
+                        "item_code": item["code"],
+                        "quantity": 1,
+                        "selling_price": 2000,
+                        "worker_id": worker["id"],
+                    }
+                ],
+            },
+        )
+        self.assertEqual(second_card_bill.status_code, 201, second_card_bill.text)
+        second = second_card_bill.json()
+        self.assertEqual(second["card_commission_rate"], 5.0)
+        self.assertEqual(second["card_commission_amount"], 100.0)
+
+        bills_by_number = {
+            bill["bill_number"]: bill for bill in self.client.get("/api/bills").json()
+        }
+        self.assertEqual(
+            bills_by_number[first["bill_number"]]["card_commission_rate"],
+            3.0,
+        )
+        self.assertEqual(
+            bills_by_number[first["bill_number"]]["card_commission_amount"],
+            60.0,
+        )
+
+        cash_bill = self.client.post(
+            "/api/bills",
+            json={
+                "items": [
+                    {
+                        "item_code": item["code"],
+                        "quantity": 1,
+                        "selling_price": 2000,
+                        "worker_id": worker["id"],
+                    }
+                ],
+            },
+        )
+        self.assertEqual(cash_bill.status_code, 201, cash_bill.text)
+        self.assertEqual(cash_bill.json()["payment_method"], "cash")
+        self.assertEqual(cash_bill.json()["card_commission_rate"], 0.0)
+        self.assertEqual(cash_bill.json()["card_commission_amount"], 0.0)
+
     def test_oversell_rolls_back_duplicate_item_rows_as_one_transaction(self):
         worker = self.create_worker()
         item = self.create_stock(quantity=5)
@@ -554,8 +655,11 @@ class BackendApiTests(unittest.TestCase):
                         "bill_number": "BILL-RESTORED",
                         "customer_name": "Restored Customer",
                         "customer_phone": " 071 234 5678 ",
+                        "payment_method": "card",
+                        "card_commission_rate": 3.0,
+                        "card_commission_amount": 60.0,
                         "created_at": "2025-01-01T10:00:00+00:00",
-                        "grand_total": 0,
+                        "grand_total": 2000,
                     }
                 ],
                 "bill_items": [],
@@ -569,6 +673,9 @@ class BackendApiTests(unittest.TestCase):
             if bill["bill_number"] == "BILL-RESTORED"
         )
         self.assertEqual(restored_bill["customer_phone"], "071 234 5678")
+        self.assertEqual(restored_bill["payment_method"], "card")
+        self.assertEqual(restored_bill["card_commission_rate"], 3.0)
+        self.assertEqual(restored_bill["card_commission_amount"], 60.0)
 
     def test_api_health_retries_operational_error_once(self):
         class RecoveringSession:
@@ -642,8 +749,52 @@ class BackendApiTests(unittest.TestCase):
             database.SAFE_COLUMN_MIGRATIONS = prev_migrations
 
         with self.test_engine.begin() as connection:
-            connection.exec_driver_sql("ALTER TABLE bills DROP COLUMN customer_phone")
+            for column in (
+                "customer_phone",
+                "payment_method",
+                "card_commission_rate",
+                "card_commission_amount",
+            ):
+                connection.exec_driver_sql(f'ALTER TABLE bills DROP COLUMN "{column}"')
+            connection.exec_driver_sql(
+                'ALTER TABLE shops DROP COLUMN "card_commission_rate"'
+            )
+            connection.exec_driver_sql(
+                "INSERT INTO bills "
+                "(shop_id, bill_number, customer_name, created_at, grand_total) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (
+                    self.shop_id,
+                    "BILL-MIGRATION",
+                    "Legacy customer",
+                    "2025-01-01T10:00:00+00:00",
+                    2000,
+                ),
+            )
+        main.initialize_database()
+        with self.test_engine.begin() as connection:
+            connection.exec_driver_sql(
+                'UPDATE shops SET card_commission_rate = NULL WHERE id = ?',
+                (self.shop_id,),
+            )
+            connection.exec_driver_sql(
+                "UPDATE bills SET payment_method = NULL, card_commission_rate = NULL, "
+                "card_commission_amount = NULL WHERE bill_number = ?",
+                ("BILL-MIGRATION",),
+            )
         database.run_safe_migrations(self.test_engine)
+        with self.test_engine.connect() as connection:
+            migrated_shop_rate = connection.exec_driver_sql(
+                "SELECT card_commission_rate FROM shops WHERE id = ?",
+                (self.shop_id,),
+            ).scalar_one()
+            migrated_bill_values = connection.exec_driver_sql(
+                "SELECT payment_method, card_commission_rate, card_commission_amount "
+                "FROM bills WHERE bill_number = ?",
+                ("BILL-MIGRATION",),
+            ).one()
+        self.assertEqual(migrated_shop_rate, 3.0)
+        self.assertEqual(tuple(migrated_bill_values), ("cash", 0.0, 0.0))
         migrated_bill_columns = {
             col["name"] for col in inspect(self.test_engine).get_columns("bills")
         }

@@ -23,7 +23,14 @@ from auth import (
     require_host,
     verify_password,
 )
-from database import Base, engine, get_database_type, get_db, run_safe_migrations
+from database import (
+    Base,
+    engine,
+    get_database_type,
+    get_db,
+    run_safe_column_migrations,
+    run_safe_migrations,
+)
 from models import Bill, BillItem, ShopAccount, StockItem, Worker
 from schemas import (
     CATEGORIES,
@@ -38,6 +45,7 @@ from schemas import (
     RestockRequest,
     ShopLoginRequest,
     ShopRegisterRequest,
+    ShopSettingsUpdate,
     ShopUserResponse,
     StockCreate,
     StockResponse,
@@ -119,6 +127,7 @@ def ensure_host_account() -> None:
 
 def initialize_database():
     Base.metadata.create_all(bind=engine)
+    run_safe_column_migrations(engine, ("shops",))
     ensure_host_account()
     run_safe_migrations(engine)
 
@@ -282,6 +291,18 @@ def get_me(current_shop: ShopAccount = Depends(get_current_shop)):
     return current_shop
 
 
+@app.patch("/api/shop/settings", response_model=ShopUserResponse)
+def update_shop_settings(
+    payload: ShopSettingsUpdate,
+    current_shop: ShopAccount = Depends(get_current_shop),
+    db: Session = Depends(get_db),
+):
+    current_shop.card_commission_rate = payload.card_commission_rate
+    db.commit()
+    db.refresh(current_shop)
+    return ShopUserResponse.model_validate(current_shop)
+
+
 @app.get("/api/host/overview", response_model=HostOverviewResponse)
 def get_host_overview(
     _host: ShopAccount = Depends(require_host),
@@ -394,6 +415,9 @@ def serialize_bill(bill: Bill) -> BillResponse:
         bill_number=bill.bill_number,
         customer_name=bill.customer_name,
         customer_phone=bill.customer_phone,
+        payment_method=bill.payment_method,
+        card_commission_rate=bill.card_commission_rate,
+        card_commission_amount=bill.card_commission_amount,
         created_at=bill.created_at,
         grand_total=bill.grand_total,
         items=[
@@ -705,15 +729,29 @@ def create_bill(
                     detail=f"Insufficient stock for {item.code}. Available: {item.quantity}.",
                 )
 
+        total_amount = round(
+            sum(line.quantity * line.selling_price for line, _, _ in resolved), 2
+        )
+        card_commission_rate = (
+            float(current_shop.card_commission_rate)
+            if payload.payment_method == "card"
+            else 0.0
+        )
+        card_commission_amount = (
+            round(total_amount * (card_commission_rate / 100.0), 2)
+            if payload.payment_method == "card"
+            else 0.0
+        )
         bill = Bill(
             shop_id=current_shop.id,
             bill_number=next_bill_number(db, current_shop.id),
             customer_name=payload.customer_name.strip(),
             customer_phone=(payload.customer_phone or "").strip() or None,
+            payment_method=payload.payment_method,
+            card_commission_rate=card_commission_rate,
+            card_commission_amount=card_commission_amount,
             created_at=datetime.now(timezone.utc).isoformat(),
-            grand_total=round(
-                sum(line.quantity * line.selling_price for line, _, _ in resolved), 2
-            ),
+            grand_total=total_amount,
         )
         db.add(bill)
         db.flush()
@@ -841,6 +879,9 @@ def restore_database_backup(
                 bill_number=bill_number,
                 customer_name=source_bill.customer_name.strip(),
                 customer_phone=(source_bill.customer_phone or "").strip() or None,
+                payment_method=source_bill.payment_method,
+                card_commission_rate=source_bill.card_commission_rate,
+                card_commission_amount=source_bill.card_commission_amount,
                 created_at=source_bill.created_at,
                 grand_total=source_bill.grand_total,
             )

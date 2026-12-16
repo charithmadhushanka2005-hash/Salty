@@ -21,6 +21,30 @@ DEFAULT_DATABASE_PATH = os.path.join(
 DATABASE_PATH = os.getenv("DATABASE_PATH", DEFAULT_DATABASE_PATH)
 SAFE_COLUMN_MIGRATIONS: Sequence[Tuple[str, str, str, str]] = (
     ("bills", "customer_phone", "VARCHAR(30)", "VARCHAR(30)"),
+    (
+        "shops",
+        "card_commission_rate",
+        "DOUBLE PRECISION DEFAULT 3.0",
+        "REAL DEFAULT 3.0",
+    ),
+    (
+        "bills",
+        "payment_method",
+        "VARCHAR(20) DEFAULT 'cash'",
+        "VARCHAR(20) DEFAULT 'cash'",
+    ),
+    (
+        "bills",
+        "card_commission_rate",
+        "DOUBLE PRECISION DEFAULT 0.0",
+        "REAL DEFAULT 0.0",
+    ),
+    (
+        "bills",
+        "card_commission_amount",
+        "DOUBLE PRECISION DEFAULT 0.0",
+        "REAL DEFAULT 0.0",
+    ),
 )
 
 
@@ -375,6 +399,68 @@ def _migrate_sqlite(target_engine) -> None:
             raise
 
 
+def run_safe_column_migrations(
+    target_engine,
+    table_names: Optional[Sequence[str]] = None,
+) -> None:
+    """Add safe nullable columns and backfill legacy values without rebuilding tables."""
+    allowed_tables = set(table_names) if table_names is not None else None
+    inspector = inspect(target_engine)
+    with target_engine.begin() as connection:
+        for table_name, column_name, postgres_type, sqlite_type in SAFE_COLUMN_MIGRATIONS:
+            if allowed_tables is not None and table_name not in allowed_tables:
+                continue
+            if not inspector.has_table(table_name):
+                continue
+            existing_columns = {
+                column["name"] for column in inspector.get_columns(table_name)
+            }
+            if column_name in existing_columns:
+                continue
+            if target_engine.dialect.name == "postgresql":
+                connection.execute(
+                    text(
+                        f'ALTER TABLE "{table_name}" ADD COLUMN IF NOT EXISTS '
+                        f'"{column_name}" {postgres_type}'
+                    )
+                )
+            elif target_engine.dialect.name == "sqlite":
+                connection.execute(
+                    text(
+                        f'ALTER TABLE "{table_name}" ADD COLUMN '
+                        f'"{column_name}" {sqlite_type}'
+                    )
+                )
+            inspector.clear_cache()
+
+        for table_name, statement in (
+            (
+                "shops",
+                "UPDATE shops SET card_commission_rate = 3.0 "
+                "WHERE card_commission_rate IS NULL",
+            ),
+            (
+                "bills",
+                "UPDATE bills SET payment_method = 'cash' "
+                "WHERE payment_method IS NULL",
+            ),
+            (
+                "bills",
+                "UPDATE bills SET card_commission_rate = 0.0 "
+                "WHERE card_commission_rate IS NULL",
+            ),
+            (
+                "bills",
+                "UPDATE bills SET card_commission_rate = 0.0, "
+                "card_commission_amount = 0.0 "
+                "WHERE card_commission_amount IS NULL",
+            ),
+        ):
+            if allowed_tables is None or table_name in allowed_tables:
+                if inspector.has_table(table_name):
+                    connection.execute(text(statement))
+
+
 def run_safe_migrations(target_engine) -> None:
     """Create missing tables and safely upgrade legacy single-shop data."""
     from models import Base
@@ -407,28 +493,7 @@ def run_safe_migrations(target_engine) -> None:
                     )
                 )
 
-        for table_name, column_name, postgres_type, sqlite_type in SAFE_COLUMN_MIGRATIONS:
-            if not inspector.has_table(table_name):
-                continue
-            existing_columns = {
-                column["name"] for column in inspector.get_columns(table_name)
-            }
-            if column_name in existing_columns:
-                continue
-            if target_engine.dialect.name == "postgresql":
-                connection.execute(
-                    text(
-                        f'ALTER TABLE "{table_name}" ADD COLUMN IF NOT EXISTS '
-                        f'"{column_name}" {postgres_type}'
-                    )
-                )
-            elif target_engine.dialect.name == "sqlite":
-                connection.execute(
-                    text(
-                        f'ALTER TABLE "{table_name}" ADD COLUMN '
-                        f'"{column_name}" {sqlite_type}'
-                    )
-                )
+    run_safe_column_migrations(target_engine)
 
 
 DATABASE_URL = resolve_database_url()

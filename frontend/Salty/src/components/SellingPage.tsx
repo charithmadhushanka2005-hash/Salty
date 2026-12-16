@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import BillReceipt from './BillReceipt'
-import type { Bill, StockItem, Worker } from '../types'
+import type { Bill, PaymentMethod, StockItem, Worker } from '../types'
 import * as api from '../api'
 import { openSmsBill, openWhatsAppBill } from '../utils/billMessaging'
 
@@ -8,6 +8,7 @@ interface SellingPageProps {
   shopName: string
   ownerName: string
   shopPhoneNumber: string
+  cardCommissionRate: number
   stock: StockItem[]
   workers: Worker[]
   bills: Bill[]
@@ -90,6 +91,7 @@ export default function SellingPage({
   shopName,
   ownerName,
   shopPhoneNumber,
+  cardCommissionRate,
   stock,
   workers,
   bills,
@@ -102,6 +104,7 @@ export default function SellingPage({
     : initialWorker
   const [customerName, setCustomerName] = useState('')
   const [customerPhone, setCustomerPhone] = useState('')
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('cash')
   const [completedBill, setCompletedBill] = useState<Bill | null>(null)
   const [completedCustomerPhone, setCompletedCustomerPhone] = useState('')
   const [rows, setRows] = useState<DraftRow[]>([createRow(initialWorker)])
@@ -243,6 +246,7 @@ export default function SellingPage({
       const bill = await api.createBill(
         customerName.trim(),
         customerPhone.trim(),
+        paymentMethod,
         resolved.map(({ row, item, quantity, price }) => ({
           item_code: item!.code,
           quantity,
@@ -254,6 +258,7 @@ export default function SellingPage({
       setCompletedCustomerPhone(customerPhone.trim())
       setCustomerName('')
       setCustomerPhone('')
+      setPaymentMethod('cash')
       setRows([createRow(defaultWorkerId)])
       setErrors({})
       setSubmitError('')
@@ -288,6 +293,22 @@ export default function SellingPage({
         0,
       )
       const totalRevenue = snapshot.reduce((total, bill) => total + bill.grandTotal, 0)
+      const totalBankCommission = snapshot.reduce(
+        (total, bill) => total + (bill.paymentMethod === 'card' ? bill.cardCommissionAmount : 0),
+        0,
+      )
+      const totalBuyingCost = snapshot.reduce(
+        (total, bill) =>
+          total + bill.items.reduce(
+            (billCost, item) => billCost + item.buyingPrice * item.quantity,
+            0,
+          ),
+        0,
+      )
+      const cardSales = snapshot.reduce(
+        (total, bill) => total + (bill.paymentMethod === 'card' ? bill.grandTotal : 0),
+        0,
+      )
       generateBrandedPdf({
         shopName,
         ownerName,
@@ -298,25 +319,41 @@ export default function SellingPage({
           { label: 'Total Bills', value: String(snapshot.length) },
           { label: 'Total Items Sold', value: String(totalItems) },
           { label: 'Total Sales Revenue', value: formatPdfMoney(totalRevenue) },
+          { label: 'Card Sales', value: formatPdfMoney(cardSales) },
+          { label: 'Bank Commission', value: formatPdfMoney(totalBankCommission) },
+          { label: 'Net Profit', value: formatPdfMoney(totalRevenue - totalBuyingCost - totalBankCommission) },
         ],
         sections: [{
           title: 'Sales by Bill',
           columns: [
             { key: 'billNumber', header: 'Bill #' },
+            { key: 'paymentMethod', header: 'Payment' },
             { key: 'dateTime', header: 'Date & Time' },
             { key: 'servedBy', header: 'Served By' },
             { key: 'itemsSold', header: 'Items Sold', align: 'right' },
             { key: 'total', header: 'Total (LKR)', align: 'right' },
+            { key: 'commission', header: 'Bank Commission (LKR)', align: 'right' },
+            { key: 'netProfit', header: 'Net Profit (LKR)', align: 'right' },
           ],
-          rows: snapshot.map((bill) => ({
-            billNumber: bill.billNumber,
-            dateTime: new Date(bill.createdAt).toLocaleString('en-LK'),
-            servedBy: [...new Set(
-              bill.items.map((item) => item.workerName.trim()).filter(Boolean),
-            )].join(', ') || 'Unassigned',
-            itemsSold: bill.items.reduce((total, item) => total + item.quantity, 0),
-            total: formatPdfMoney(bill.grandTotal),
-          })),
+          rows: snapshot.map((bill) => {
+            const billCost = bill.items.reduce(
+              (total, item) => total + item.buyingPrice * item.quantity,
+              0,
+            )
+            const commission = bill.paymentMethod === 'card' ? bill.cardCommissionAmount : 0
+            return {
+              billNumber: bill.billNumber,
+              paymentMethod: bill.paymentMethod.toUpperCase(),
+              dateTime: new Date(bill.createdAt).toLocaleString('en-LK'),
+              servedBy: [...new Set(
+                bill.items.map((item) => item.workerName.trim()).filter(Boolean),
+              )].join(', ') || 'Unassigned',
+              itemsSold: bill.items.reduce((total, item) => total + item.quantity, 0),
+              total: formatPdfMoney(bill.grandTotal),
+              commission: formatPdfMoney(commission),
+              netProfit: formatPdfMoney(bill.grandTotal - billCost - commission),
+            }
+          }),
         }],
       })
       setReportError('')
@@ -431,6 +468,17 @@ export default function SellingPage({
                   <option value="">Select a worker</option>
                   {workers.map((worker) => <option key={worker.id} value={worker.id}>{worker.name}</option>)}
                 </select>
+              </label>
+              <label>
+                Customer Mobile Number <span className="optional-label">OPTIONAL</span>
+                <input
+                  type="tel"
+                  autoComplete="tel"
+                  maxLength={30}
+                  value={customerPhone}
+                  onChange={(event) => setCustomerPhone(event.target.value)}
+                  placeholder="e.g. 077 123 4567"
+                />
               </label>
             </div>
           </section>
@@ -575,17 +623,38 @@ export default function SellingPage({
           <div className="checkout-separator" />
           <div className="summary-row"><span>Items</span><strong>{rows.reduce((sum, row) => sum + (Number.isInteger(Number(row.quantity)) ? Number(row.quantity) : 0), 0)} units</strong></div>
           <div className="summary-row total-summary"><span>Grand total</span><strong>{formatMoney(grandTotal)}</strong></div>
-          <label className="checkout-phone-label">
-            Customer Mobile Number <span className="optional-label">OPTIONAL</span>
-            <input
-              type="tel"
-              autoComplete="tel"
-              maxLength={30}
-              placeholder="e.g. 077 123 4567"
-              value={customerPhone}
-              onChange={(event) => setCustomerPhone(event.target.value)}
-            />
-          </label>
+          <fieldset className="payment-method-selector">
+            <legend>Payment Method</legend>
+            <div className="payment-method-options">
+              {(['cash', 'card'] as const).map((method) => (
+                <label
+                  key={method}
+                  className={`payment-method-option ${paymentMethod === method ? 'active' : ''}`}
+                >
+                  <input
+                    className="sr-only"
+                    type="radio"
+                    name="payment-method"
+                    value={method}
+                    checked={paymentMethod === method}
+                    onChange={() => setPaymentMethod(method)}
+                  />
+                  <span className="payment-method-check" aria-hidden="true">✓</span>
+                  <span className="payment-method-option-text">
+                    <strong>{method === 'cash' ? 'Cash' : 'Card'}</strong>
+                    <small>{method === 'cash' ? 'Cash payment' : 'Bank card payment'}</small>
+                  </span>
+                </label>
+              ))}
+            </div>
+          </fieldset>
+          {paymentMethod === 'card' && (
+            <p className="card-commission-estimate">
+              Card Payment • {cardCommissionRate}% bank commission: {formatMoney(
+                Math.round((grandTotal * cardCommissionRate / 100 + Number.EPSILON) * 100) / 100,
+              )}
+            </p>
+          )}
           <button type="submit" className="button button-primary generate-button" disabled={workers.length === 0 || stock.length === 0 || savingBill || completedBill !== null}>
             {savingBill ? 'Saving bill...' : 'Complete Bill'} <span>→</span>
           </button>
@@ -639,6 +708,7 @@ export default function SellingPage({
             <thead>
               <tr>
                 <th>BILL NO.</th>
+                <th>PAYMENT</th>
                 <th>TIME</th>
                 <th>CUSTOMER</th>
                 <th>ITEMS &amp; WORKER</th>
@@ -650,6 +720,11 @@ export default function SellingPage({
               {selectedDayBills.map((bill) => (
                 <tr key={bill.billNumber}>
                   <td><span className="history-bill-number">{bill.billNumber}</span></td>
+                  <td>
+                    <span className={`payment-method-badge ${bill.paymentMethod === 'card' ? 'card' : 'cash'}`}>
+                      {bill.paymentMethod.toUpperCase()}
+                    </span>
+                  </td>
                   <td className="history-time">{formatBillTime(bill.createdAt)}</td>
                   <td className="history-customer">{bill.customerName || 'Walk-in Customer'}</td>
                   <td>
@@ -706,7 +781,7 @@ export default function SellingPage({
               ))}
               {selectedDayBills.length === 0 && (
                 <tr>
-                  <td className="history-empty" colSpan={6}>No sales recorded for this day.</td>
+                  <td className="history-empty" colSpan={7}>No sales recorded for this day.</td>
                 </tr>
               )}
             </tbody>

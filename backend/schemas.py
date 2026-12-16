@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import List, Optional
+from typing import List, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -68,6 +68,7 @@ class SaleItemCreate(BaseModel):
 class BillCreate(BaseModel):
     customer_name: str = Field(default="", max_length=200)
     customer_phone: Optional[str] = Field(default=None, max_length=30)
+    payment_method: Literal["cash", "card"] = "cash"
     items: List[SaleItemCreate] = Field(min_length=1)
 
 
@@ -90,6 +91,9 @@ class BillResponse(BaseModel):
     bill_number: str
     customer_name: str
     customer_phone: Optional[str] = None
+    payment_method: Literal["cash", "card"]
+    card_commission_rate: float
+    card_commission_amount: float
     created_at: str
     grand_total: float
     items: List[BillItemResponse]
@@ -115,6 +119,11 @@ class ShopUserResponse(BaseModel):
     owner_name: str
     phone_number: str
     role: str
+    card_commission_rate: float
+
+
+class ShopSettingsUpdate(BaseModel):
+    card_commission_rate: float = Field(ge=0, le=100, allow_inf_nan=False)
 
 
 class AuthResponse(BaseModel):
@@ -162,6 +171,9 @@ class BackupBill(BaseModel):
     bill_number: str = Field(min_length=1, max_length=100)
     customer_name: str = Field(default="", max_length=255)
     customer_phone: Optional[str] = Field(default=None, max_length=30)
+    payment_method: Literal["cash", "card"] = "cash"
+    card_commission_rate: float = Field(default=0.0, ge=0, le=100, allow_inf_nan=False)
+    card_commission_amount: float = Field(default=0.0, ge=0, allow_inf_nan=False)
     created_at: str = Field(min_length=1, max_length=100)
     grand_total: float = Field(ge=0, allow_inf_nan=False)
 

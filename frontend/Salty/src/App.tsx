@@ -377,6 +377,7 @@ function App() {
                     shopName={currentUser.shop_name}
                     ownerName={currentUser.owner_name}
                     shopPhoneNumber={currentUser.phone_number}
+                    cardCommissionRate={currentUser.card_commission_rate ?? 3}
                     stock={stock}
                     workers={workers}
                     bills={bills}
@@ -397,6 +398,12 @@ function App() {
                     shopName={currentUser.shop_name}
                     ownerName={currentUser.owner_name}
                     shopPhoneNumber={currentUser.phone_number}
+                    cardCommissionRate={currentUser.card_commission_rate ?? 3}
+                    onSaveCommissionRate={async (rate) => {
+                      const sessionToken = api.getStoredAuthToken()
+                      const updatedUser = await api.updateShopSettings(rate)
+                      if (api.getStoredAuthToken() === sessionToken) setCurrentUser(updatedUser)
+                    }}
                     stock={stock}
                     bills={bills}
                     workers={workers}

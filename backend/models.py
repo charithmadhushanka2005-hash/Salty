@@ -26,6 +26,7 @@ class ShopAccount(Base):
     password_hash = Column(String(255), nullable=False)
     role = Column(String(20), nullable=False, default="owner")
     is_active = Column(Boolean, nullable=False, default=True)
+    card_commission_rate = Column(Float, nullable=False, default=3.0)
     created_at = Column(
         String(50),
         nullable=False,
@@ -94,6 +95,9 @@ class Bill(Base):
     bill_number = Column(String(100), nullable=False, index=True)
     customer_name = Column(String(255), nullable=False, default="")
     customer_phone = Column(String(30), nullable=True)
+    payment_method = Column(String(20), nullable=False, default="cash")
+    card_commission_rate = Column(Float, nullable=False, default=0.0)
+    card_commission_amount = Column(Float, nullable=False, default=0.0)
     created_at = Column(String(100), nullable=False)
     grand_total = Column(Float, nullable=False)
 

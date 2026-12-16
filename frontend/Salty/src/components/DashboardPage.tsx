@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type ChangeEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
 import * as api from '../api'
 import BillReceipt from './BillReceipt'
 import { CATEGORIES, type Bill, type Category, type StockItem, type Worker } from '../types'
@@ -9,6 +9,8 @@ interface DashboardPageProps {
   shopName: string
   ownerName: string
   shopPhoneNumber: string
+  cardCommissionRate: number
+  onSaveCommissionRate: (rate: number) => Promise<void>
   stock: StockItem[]
   bills: Bill[]
   workers: Worker[]
@@ -19,6 +21,8 @@ interface Totals {
   quantity: number
   income: number
   profit: number
+  cost: number
+  bankCommission: number
 }
 
 interface ProductTotals extends Totals {
@@ -47,7 +51,13 @@ interface DateRange {
   end: Date
 }
 
-const EMPTY_TOTALS: Totals = { quantity: 0, income: 0, profit: 0 }
+const EMPTY_TOTALS: Totals = {
+  quantity: 0,
+  income: 0,
+  profit: 0,
+  cost: 0,
+  bankCommission: 0,
+}
 
 function localDateKey(date: Date) {
   const year = date.getFullYear()
@@ -125,15 +135,41 @@ function emptyTotals(): Totals {
   return { ...EMPTY_TOTALS }
 }
 
-function totalsForBills(bills: Bill[]): Totals {
-  return bills.reduce((totals, bill) => {
-    for (const item of bill.items) {
-      totals.quantity += item.quantity
-      totals.income += item.sellingPrice * item.quantity
-      totals.profit += (item.sellingPrice - item.buyingPrice) * item.quantity
+function billItemCommissions(bill: Bill): number[] {
+  if (bill.paymentMethod !== 'card' || bill.cardCommissionAmount <= 0) {
+    return bill.items.map(() => 0)
+  }
+  const itemRevenues = bill.items.map((item) => item.sellingPrice * item.quantity)
+  const totalItemRevenue = itemRevenues.reduce((total, revenue) => total + revenue, 0)
+  if (totalItemRevenue <= 0) return bill.items.map(() => 0)
+
+  let allocatedCommission = 0
+  return itemRevenues.map((revenue, index) => {
+    if (index === itemRevenues.length - 1) {
+      return bill.cardCommissionAmount - allocatedCommission
     }
-    return totals
+    const allocation = Math.round(
+      (bill.cardCommissionAmount * revenue / totalItemRevenue + Number.EPSILON) * 100,
+    ) / 100
+    allocatedCommission += allocation
+    return allocation
+  })
+}
+
+function totalsForBills(bills: Bill[]): Totals {
+  const totals = bills.reduce((current, bill) => {
+    current.income += bill.grandTotal
+    if (bill.paymentMethod === 'card') {
+      current.bankCommission += bill.cardCommissionAmount
+    }
+    for (const item of bill.items) {
+      current.quantity += item.quantity
+      current.cost += item.buyingPrice * item.quantity
+    }
+    return current
   }, emptyTotals())
+  totals.profit = totals.income - totals.cost - totals.bankCommission
+  return totals
 }
 
 function billWorkerNames(bill: Bill): string {
@@ -149,42 +185,42 @@ function formatBillDateTime(value: string): string {
 function productTotalsForBills(bills: Bill[]) {
   const products = new Map<string, ProductTotals>()
   for (const bill of bills) {
-    for (const item of bill.items) {
+    const commissions = billItemCommissions(bill)
+    bill.items.forEach((item, index) => {
       const current = products.get(item.code) ?? {
         code: item.code,
         name: item.name,
         category: item.category ?? 'Others',
-        quantity: 0,
-        income: 0,
-        profit: 0,
+        ...emptyTotals(),
       }
       current.quantity += item.quantity
       current.income += item.sellingPrice * item.quantity
-      current.profit += (item.sellingPrice - item.buyingPrice) * item.quantity
+      current.profit +=
+        (item.sellingPrice - item.buyingPrice) * item.quantity - commissions[index]
       products.set(item.code, current)
-    }
+    })
   }
   return products
 }
 
 function categoryTotalsForBills(bills: Bill[]) {
   const categories = new Map<Category, CategoryTotals>(
-    CATEGORIES.map((category) => [category, { category, quantity: 0, income: 0, profit: 0 }]),
+    CATEGORIES.map((category) => [category, { category, ...emptyTotals() }]),
   )
   for (const bill of bills) {
-    for (const item of bill.items) {
+    const commissions = billItemCommissions(bill)
+    bill.items.forEach((item, index) => {
       const category = item.category ?? 'Others'
       const current = categories.get(category) ?? {
         category,
-        quantity: 0,
-        income: 0,
-        profit: 0,
+        ...emptyTotals(),
       }
       current.quantity += item.quantity
       current.income += item.sellingPrice * item.quantity
-      current.profit += (item.sellingPrice - item.buyingPrice) * item.quantity
+      current.profit +=
+        (item.sellingPrice - item.buyingPrice) * item.quantity - commissions[index]
       categories.set(category, current)
-    }
+    })
   }
   return [...categories.values()]
 }
@@ -209,10 +245,12 @@ function makeChartPoints(
     }))
     for (const bill of bills) {
       const hour = new Date(bill.createdAt).getHours()
-      for (const item of bill.items) {
-        hours[hour].income += item.sellingPrice * item.quantity
-        hours[hour].profit += (item.sellingPrice - item.buyingPrice) * item.quantity
-      }
+      hours[hour].income += bill.grandTotal
+      const commissions = billItemCommissions(bill)
+      bill.items.forEach((item, index) => {
+        hours[hour].profit +=
+          (item.sellingPrice - item.buyingPrice) * item.quantity - commissions[index]
+      })
     }
     return hours
   }
@@ -227,10 +265,12 @@ function makeChartPoints(
     }))
     for (const bill of bills) {
       const day = new Date(bill.createdAt).getDate() - 1
-      for (const item of bill.items) {
-        days[day].income += item.sellingPrice * item.quantity
-        days[day].profit += (item.sellingPrice - item.buyingPrice) * item.quantity
-      }
+      days[day].income += bill.grandTotal
+      const commissions = billItemCommissions(bill)
+      bill.items.forEach((item, index) => {
+        days[day].profit +=
+          (item.sellingPrice - item.buyingPrice) * item.quantity - commissions[index]
+      })
     }
     return days
   }
@@ -243,10 +283,12 @@ function makeChartPoints(
   }))
   for (const bill of bills) {
     const month = new Date(bill.createdAt).getMonth()
-    for (const item of bill.items) {
-      months[month].income += item.sellingPrice * item.quantity
-      months[month].profit += (item.sellingPrice - item.buyingPrice) * item.quantity
-    }
+    months[month].income += bill.grandTotal
+    const commissions = billItemCommissions(bill)
+    bill.items.forEach((item, index) => {
+      months[month].profit +=
+        (item.sellingPrice - item.buyingPrice) * item.quantity - commissions[index]
+    })
   }
   return months
 }
@@ -277,7 +319,7 @@ function SalesChart({ points, perspective }: { points: ChartPoint[]; perspective
 
   return (
     <div className="chart-scroll">
-      <svg className="sales-chart" viewBox="0 0 960 300" role="img" aria-label="Sales income and profit chart">
+      <svg className="sales-chart" viewBox="0 0 960 300" role="img" aria-label="Sales income and net profit chart">
         {[0, 1, 2, 3].map((line) => {
           const y = 31 + line * 53
           return <line key={line} className="chart-gridline" x1={left} x2={width - right} y1={y} y2={y} />
@@ -294,7 +336,7 @@ function SalesChart({ points, perspective }: { points: ChartPoint[]; perspective
           const showLabel = tickIndexes.has(index)
           return (
             <g key={`${point.label}-${index}`}>
-              <title>{`${point.label}: income ${formatMoney(point.income)}, profit ${formatMoney(point.profit)}`}</title>
+              <title>{`${point.label}: income ${formatMoney(point.income)}, net profit ${formatMoney(point.profit)}`}</title>
               <rect className="chart-income-bar" x={x} y={baseline - incomeHeight} width={barWidth} height={Math.max(0, incomeHeight)} rx="2" />
               <rect
                 className={point.profit < 0 ? 'chart-profit-bar chart-loss-bar' : 'chart-profit-bar'}
@@ -320,6 +362,8 @@ export default function DashboardPage({
   shopName,
   ownerName,
   shopPhoneNumber,
+  cardCommissionRate,
+  onSaveCommissionRate,
   stock,
   bills,
   workers,
@@ -334,11 +378,19 @@ export default function DashboardPage({
   const [backupMessage, setBackupMessage] = useState('')
   const [downloadingPdf, setDownloadingPdf] = useState(false)
   const [restoringBackup, setRestoringBackup] = useState(false)
+  const [commissionRateInput, setCommissionRateInput] = useState(String(cardCommissionRate))
+  const [savingCommissionRate, setSavingCommissionRate] = useState(false)
+  const [commissionRateError, setCommissionRateError] = useState('')
+  const [commissionRateMessage, setCommissionRateMessage] = useState('')
   const backupFileInput = useRef<HTMLInputElement>(null)
   const today = localDateKey(initialDate)
   const activeDate = validDateKey(selectedDate) ? selectedDate : today
   const activeMonth = validMonthKey(selectedMonth) ? selectedMonth : localMonthKey(initialDate)
   const activeYear = validYear(selectedYear) ? selectedYear : String(initialDate.getFullYear())
+
+  useEffect(() => {
+    setCommissionRateInput(String(cardCommissionRate))
+  }, [cardCommissionRate])
 
   const range = useMemo(
     () => getRange(perspective, activeDate, activeMonth, activeYear),
@@ -402,17 +454,19 @@ export default function DashboardPage({
     }
 
     for (const bill of periodBills) {
-      for (const item of bill.items) {
+      const commissions = billItemCommissions(bill)
+      bill.items.forEach((item, index) => {
         const normalizedName = (item.workerName || 'Unassigned').trim().toLowerCase()
         const key = item.workerId
           ? `id:${item.workerId}`
           : workerIdByName.get(normalizedName) ?? `legacy:${normalizedName}`
         const metrics = totalsByWorker.get(key)
-        if (!metrics) continue
+        if (!metrics) return
         metrics.quantity += item.quantity
         metrics.income += item.sellingPrice * item.quantity
-        metrics.profit += (item.sellingPrice - item.buyingPrice) * item.quantity
-      }
+        metrics.profit +=
+          (item.sellingPrice - item.buyingPrice) * item.quantity - commissions[index]
+      })
     }
 
     return [...totalsByWorker.values()]
@@ -450,10 +504,7 @@ export default function DashboardPage({
     [periodBills],
   )
   const dayBillIncomes = useMemo(
-    () => new Map(dayBills.map((bill) => [
-      bill.billNumber,
-      bill.items.reduce((income, item) => income + item.sellingPrice * item.quantity, 0),
-    ])),
+    () => new Map(dayBills.map((bill) => [bill.billNumber, bill.grandTotal])),
     [dayBills],
   )
   const hasEstimatedCosts = useMemo(
@@ -462,6 +513,11 @@ export default function DashboardPage({
   )
   const topCategory = categories[0]
   const profitMargin = totals.income > 0 ? (totals.profit / totals.income) * 100 : 0
+  const cardSales = periodBills.reduce(
+    (total, bill) => total + (bill.paymentMethod === 'card' ? bill.grandTotal : 0),
+    0,
+  )
+  const netBankPayout = cardSales - totals.bankCommission
   const selectedPeriodLabel = perspective === 'daily'
     ? new Date(`${activeDate}T00:00:00`).toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })
     : perspective === 'monthly'
@@ -473,6 +529,31 @@ export default function DashboardPage({
       ? 'Sales by day'
       : 'Sales by month'
 
+  async function handleSaveCommissionRate(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const rate = Number(commissionRateInput)
+    if (!Number.isFinite(rate) || rate < 0 || rate > 100) {
+      setCommissionRateError('Enter a commission rate from 0 to 100%.')
+      setCommissionRateMessage('')
+      return
+    }
+
+    setSavingCommissionRate(true)
+    setCommissionRateError('')
+    setCommissionRateMessage('')
+    try {
+      await onSaveCommissionRate(rate)
+      setCommissionRateInput(String(rate))
+      setCommissionRateMessage('Commission rate saved.')
+    } catch (error) {
+      setCommissionRateError(
+        error instanceof Error ? error.message : 'Could not save the commission rate.',
+      )
+    } finally {
+      setSavingCommissionRate(false)
+    }
+  }
+
   async function handleDownloadPeriodReport() {
     setDownloadingPdf(true)
     try {
@@ -480,18 +561,25 @@ export default function DashboardPage({
       const periodName = perspective[0].toUpperCase() + perspective.slice(1)
       const rows = [...periodBills]
         .sort((first, second) => first.createdAt.localeCompare(second.createdAt))
-        .flatMap((bill) => bill.items.map((item) => ({
-          billNumber: bill.billNumber,
-          dateTime: formatBillDateTime(bill.createdAt),
-          servedBy: item.workerName || 'Unassigned',
-          code: item.code,
-          itemName: item.name,
-          quantity: item.quantity,
-          unitPrice: formatPdfMoney(item.sellingPrice),
-          amount: formatPdfMoney(item.rowTotal),
-          cost: formatPdfMoney(item.buyingPrice * item.quantity),
-          profit: formatPdfMoney((item.sellingPrice - item.buyingPrice) * item.quantity),
-        })))
+        .flatMap((bill) => {
+          const commissions = billItemCommissions(bill)
+          return bill.items.map((item, index) => ({
+            billNumber: bill.billNumber,
+            paymentMethod: bill.paymentMethod.toUpperCase(),
+            dateTime: formatBillDateTime(bill.createdAt),
+            servedBy: item.workerName || 'Unassigned',
+            code: item.code,
+            itemName: item.name,
+            quantity: item.quantity,
+            unitPrice: formatPdfMoney(item.sellingPrice),
+            amount: formatPdfMoney(item.rowTotal),
+            cost: formatPdfMoney(item.buyingPrice * item.quantity),
+            commission: formatPdfMoney(commissions[index]),
+            profit: formatPdfMoney(
+              (item.sellingPrice - item.buyingPrice) * item.quantity - commissions[index],
+            ),
+          }))
+        })
       generateBrandedPdf({
         shopName,
         ownerName,
@@ -503,12 +591,16 @@ export default function DashboardPage({
           { label: 'Total Bills', value: String(periodBills.length) },
           { label: 'Items Sold', value: String(totals.quantity) },
           { label: 'Total Revenue', value: formatPdfMoney(totals.income) },
+          { label: 'Card Sales', value: formatPdfMoney(cardSales) },
+          { label: 'Bank Commission', value: formatPdfMoney(totals.bankCommission) },
+          { label: 'Net Bank Payout', value: formatPdfMoney(netBankPayout) },
           { label: 'Net Profit', value: formatPdfMoney(totals.profit) },
         ],
         sections: [{
           title: 'Itemized Bill Breakdown',
           columns: [
             { key: 'billNumber', header: 'Bill #' },
+            { key: 'paymentMethod', header: 'Payment' },
             { key: 'dateTime', header: 'Date & Time' },
             { key: 'servedBy', header: 'Served By' },
             { key: 'code', header: 'Code' },
@@ -517,7 +609,8 @@ export default function DashboardPage({
             { key: 'unitPrice', header: 'Unit Price (LKR)', align: 'right' },
             { key: 'amount', header: 'Amount (LKR)', align: 'right' },
             { key: 'cost', header: 'Cost (LKR)', align: 'right' },
-            { key: 'profit', header: 'Profit (LKR)', align: 'right' },
+            { key: 'commission', header: 'Bank Commission (LKR)', align: 'right' },
+            { key: 'profit', header: 'Net Profit (LKR)', align: 'right' },
           ],
           rows,
         }],
@@ -557,6 +650,7 @@ export default function DashboardPage({
         0,
       )
       const totalUnits = stock.reduce((total, item) => total + item.quantity, 0)
+      const fullStoreTotals = totalsForBills(bills)
       const latestSellingPrice = new Map<string, { timestamp: number; price: number }>()
       for (const bill of bills) {
         const timestamp = new Date(bill.createdAt).getTime()
@@ -580,6 +674,9 @@ export default function DashboardPage({
           { label: 'Units in Stock', value: String(totalUnits) },
           { label: 'Inventory Value (at cost)', value: formatPdfMoney(inventoryValue) },
           { label: 'Sales Bills', value: String(bills.length) },
+          { label: 'Total Income', value: formatPdfMoney(fullStoreTotals.income) },
+          { label: 'Bank Commission', value: formatPdfMoney(fullStoreTotals.bankCommission) },
+          { label: 'Net Profit', value: formatPdfMoney(fullStoreTotals.profit) },
         ],
         sections: [
           {
@@ -629,19 +726,34 @@ export default function DashboardPage({
             columns: [
               { key: 'billNumber', header: 'Bill #' },
               { key: 'dateTime', header: 'Date & Time' },
+              { key: 'paymentMethod', header: 'Payment' },
               { key: 'worker', header: 'Worker' },
               { key: 'items', header: 'Items' },
               { key: 'total', header: 'Total Amount (LKR)', align: 'right' },
+              { key: 'commission', header: 'Bank Commission (LKR)', align: 'right' },
+              { key: 'netProfit', header: 'Net Profit (LKR)', align: 'right' },
             ],
             rows: [...bills]
               .sort((first, second) => first.createdAt.localeCompare(second.createdAt))
-              .map((bill) => ({
-                billNumber: bill.billNumber,
-                dateTime: formatBillDateTime(bill.createdAt),
-                worker: billWorkerNames(bill),
-                items: bill.items.map((item) => `${item.name} × ${item.quantity}`).join(', '),
-                total: formatPdfMoney(bill.grandTotal),
-              })),
+              .map((bill) => {
+                const billCost = bill.items.reduce(
+                  (total, item) => total + item.buyingPrice * item.quantity,
+                  0,
+                )
+                const commission = bill.paymentMethod === 'card'
+                  ? bill.cardCommissionAmount
+                  : 0
+                return {
+                  billNumber: bill.billNumber,
+                  dateTime: formatBillDateTime(bill.createdAt),
+                  paymentMethod: bill.paymentMethod.toUpperCase(),
+                  worker: billWorkerNames(bill),
+                  items: bill.items.map((item) => `${item.name} × ${item.quantity}`).join(', '),
+                  total: formatPdfMoney(bill.grandTotal),
+                  commission: formatPdfMoney(commission),
+                  netProfit: formatPdfMoney(bill.grandTotal - billCost - commission),
+                }
+              }),
           },
         ],
       })
@@ -771,7 +883,7 @@ export default function DashboardPage({
       <div className="dashboard-context"><span className="context-dot" /> Showing results for <strong>{selectedPeriodLabel}</strong></div>
       {hasEstimatedCosts && (
         <p className="legacy-cost-warning" role="status">
-          Some bills predate cost tracking. Their profit uses the current item cost where available, so treat those figures as estimates.
+          Some bills predate cost tracking. Their net profit uses the current item cost where available, so treat those figures as estimates.
         </p>
       )}
 
@@ -787,9 +899,9 @@ export default function DashboardPage({
             <small>Sales revenue for this period</small>
           </article>
           <article className="panel kpi-card kpi-profit">
-            <div className="kpi-top"><span>Total profit</span><span className="kpi-icon">◈</span></div>
+            <div className="kpi-top"><span>Net profit</span><span className="kpi-icon">◈</span></div>
             <strong>{formatMoney(totals.profit)}</strong>
-            <small>{profitMargin.toFixed(1)}% profit margin</small>
+            <small>{profitMargin.toFixed(1)}% net profit margin</small>
           </article>
           <article className="panel kpi-card kpi-bills">
             <div className="kpi-top"><span>Total bills issued</span><span className="kpi-icon">▤</span></div>
@@ -804,10 +916,64 @@ export default function DashboardPage({
         </div>
       </section>
 
+      <section className="dashboard-section panel bank-commission-panel">
+        <div className="dashboard-section-heading">
+          <div>
+            <p className="eyebrow">CARD PAYMENTS</p>
+            <h2>Bank Commission</h2>
+            <p>Card fees are deducted from the bank payout, not the customer bill total.</p>
+          </div>
+          <span className="period-count">{selectedPeriodLabel}</span>
+        </div>
+        <div className="bank-commission-content">
+          <div className="bank-commission-metrics">
+            <article>
+              <span>Total Bank Commission</span>
+              <strong>{formatMoney(totals.bankCommission)}</strong>
+            </article>
+            <article>
+              <span>Card Sales</span>
+              <strong>{formatMoney(cardSales)}</strong>
+            </article>
+            <article>
+              <span>Net Bank Payout</span>
+              <strong>{formatMoney(netBankPayout)}</strong>
+            </article>
+          </div>
+          <form className="commission-rate-form" onSubmit={handleSaveCommissionRate}>
+            <label htmlFor="card-commission-rate">Bank Card Commission Rate (%)</label>
+            <div className="commission-rate-controls">
+              <input
+                id="card-commission-rate"
+                type="number"
+                min="0"
+                max="100"
+                step="0.01"
+                value={commissionRateInput}
+                onChange={(event) => {
+                  setCommissionRateInput(event.target.value)
+                  setCommissionRateError('')
+                  setCommissionRateMessage('')
+                }}
+              />
+              <button
+                type="submit"
+                className="button button-primary"
+                disabled={savingCommissionRate}
+              >
+                {savingCommissionRate ? 'Saving...' : 'Save Rate'}
+              </button>
+            </div>
+            {commissionRateError && <p className="form-error" role="alert">{commissionRateError}</p>}
+            {commissionRateMessage && <p className="commission-rate-success" role="status">{commissionRateMessage}</p>}
+          </form>
+        </div>
+      </section>
+
       <section className="dashboard-section panel dashboard-chart-panel">
         <div className="dashboard-section-heading chart-section-heading">
           <div><p className="eyebrow">SALES ACTIVITY</p><h2>How sales happen</h2><p>{chartDescription} · Income and profit</p></div>
-          <div className="chart-legend"><span><i className="legend-income" /> Income</span><span><i className="legend-profit" /> Profit</span></div>
+          <div className="chart-legend"><span><i className="legend-income" /> Income</span><span><i className="legend-profit" /> Net Profit</span></div>
         </div>
         <SalesChart points={chartPoints} perspective={perspective} />
         {perspective === 'daily' && (
@@ -818,19 +984,20 @@ export default function DashboardPage({
             </div>
             <div className="table-scroll">
               <table className="data-table dashboard-table bill-log-table">
-                <thead><tr><th>BILL NUMBER</th><th>TIME</th><th>CUSTOMER</th><th>ITEMS</th><th className="align-right">TOTAL</th><th /></tr></thead>
+                <thead><tr><th>BILL NUMBER</th><th>TIME</th><th>PAYMENT</th><th>CUSTOMER</th><th>ITEMS</th><th className="align-right">TOTAL</th><th /></tr></thead>
                 <tbody>
                   {dayBills.map((bill) => (
                     <tr key={bill.billNumber}>
                       <td><span className="item-code">{bill.billNumber}</span></td>
                       <td>{new Date(bill.createdAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</td>
+                      <td><span className={`payment-method-badge ${bill.paymentMethod === 'card' ? 'card' : 'cash'}`}>{bill.paymentMethod.toUpperCase()}</span></td>
                       <td>{bill.customerName || 'Walk-in customer'}</td>
                       <td>{bill.items.reduce((quantity, item) => quantity + item.quantity, 0)} pcs</td>
                       <td className="align-right table-money">{formatMoney(dayBillIncomes.get(bill.billNumber) ?? 0)}</td>
                       <td><button type="button" className="button button-view-bill" onClick={() => setSelectedBill(bill)}>View Bill</button></td>
                     </tr>
                   ))}
-                  {dayBills.length === 0 && <tr><td className="dashboard-empty" colSpan={6}>No bills were issued on this date.</td></tr>}
+                  {dayBills.length === 0 && <tr><td className="dashboard-empty" colSpan={7}>No bills were issued on this date.</td></tr>}
                 </tbody>
               </table>
             </div>
@@ -845,7 +1012,7 @@ export default function DashboardPage({
         </div>
         <div className="table-scroll">
           <table className="data-table dashboard-table worker-performance-table">
-            <thead><tr><th>WORKER NAME</th><th>PIECES SOLD</th><th>TOTAL SALES INCOME</th><th>TOTAL PROFIT</th><th>CONTRIBUTION</th></tr></thead>
+            <thead><tr><th>WORKER NAME</th><th>PIECES SOLD</th><th>TOTAL SALES INCOME</th><th>NET PROFIT</th><th>CONTRIBUTION</th></tr></thead>
             <tbody>
               {workerTotals.map((worker) => (
                 <tr key={worker.name}>
@@ -874,7 +1041,7 @@ export default function DashboardPage({
           </div>
           <div className="table-scroll">
             <table className="data-table dashboard-table product-table">
-              <thead><tr><th>PRODUCT</th><th>UNITS</th><th>INCOME</th><th>PROFIT</th></tr></thead>
+              <thead><tr><th>PRODUCT</th><th>UNITS</th><th>INCOME</th><th>NET PROFIT</th></tr></thead>
               <tbody>
                 {products.slice(0, 8).map((product, index) => (
                   <tr key={product.code} className={index === 0 ? 'best-row' : ''}>
@@ -911,7 +1078,7 @@ export default function DashboardPage({
                     <span className="category-units">{category.quantity} pcs</span>
                   </div>
                   <div className="category-share-track"><span style={{ width: `${share}%` }} /></div>
-                  <div className="category-financials"><span>Income <strong>{formatMoney(category.income)}</strong></span><span>Profit <strong>{formatMoney(category.profit)}</strong></span><small>{share.toFixed(1)}% share</small></div>
+                  <div className="category-financials"><span>Income <strong>{formatMoney(category.income)}</strong></span><span>Net Profit <strong>{formatMoney(category.profit)}</strong></span><small>{share.toFixed(1)}% share</small></div>
                 </div>
               )
             })}

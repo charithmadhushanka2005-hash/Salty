@@ -40,11 +40,16 @@ export interface BillLineItem {
 
 export type BillItem = BillLineItem
 
+export type PaymentMethod = 'cash' | 'card'
+
 export interface Bill {
   billNumber: string
   createdAt: string
   customerName: string
   customerPhone?: string | null
+  paymentMethod: PaymentMethod
+  cardCommissionRate: number
+  cardCommissionAmount: number
   items: BillLineItem[]
   grandTotal: number
 }
@@ -57,6 +62,7 @@ export interface AuthUser {
   owner_name: string
   phone_number: string
   role: UserRole | string
+  card_commission_rate: number
 }
 
 export interface AuthResponse {
