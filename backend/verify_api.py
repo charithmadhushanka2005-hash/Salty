@@ -96,10 +96,7 @@ class BackendApiTests(unittest.TestCase):
         return response.json()
 
     def test_startup_starts_with_empty_database(self):
-        self.assertEqual(
-            self.startup_health["counts"],
-            {"stock_items": 0, "workers": 0, "bills": 0},
-        )
+        self.assertNotIn("counts", self.startup_health)
         self.assertEqual(self.client.get("/api/stock").json(), [])
         self.assertEqual(self.client.get("/api/workers").json(), [])
         self.assertEqual(self.client.get("/health").json(), {"status": "ok"})
@@ -533,10 +530,7 @@ class BackendApiTests(unittest.TestCase):
         health_data = health.json()
         self.assertEqual(health_data["status"], "ok")
         self.assertEqual(health_data["database_type"], "sqlite_temporary")
-        self.assertEqual(
-            health_data["counts"],
-            {"stock_items": 1, "workers": 1, "bills": 1},
-        )
+        self.assertNotIn("counts", health_data)
 
         root = self.client.get("/", headers={"Accept": "application/json"})
         self.assertEqual(root.status_code, 200)
@@ -688,6 +682,22 @@ class BackendApiTests(unittest.TestCase):
         self.assertEqual(overview_data["total_shops"], 2)
         self.assertEqual(overview_data["total_bills"], 2)
         self.assertEqual(len(overview_data["shops"]), 2)
+        self.assertNotIn("password_hash", overview_data)
+        self.assertNotIn("password_hash", overview_data["shops"][0])
+
+        # Backups must contain only the authenticated shop's records.
+        backup_a = self.client.get("/api/backup/export")
+        self.assertEqual(backup_a.status_code, 200, backup_a.text)
+        self.assertEqual(
+            [entry["code"] for entry in backup_a.json()["stock_items"]],
+            ["sh001"],
+        )
+        backup_b = self.client.get("/api/backup/export", headers=headers_b)
+        self.assertEqual(backup_b.status_code, 200, backup_b.text)
+        self.assertEqual(
+            [entry["code"] for entry in backup_b.json()["stock_items"]],
+            ["sh001"],
+        )
 
 
 if __name__ == "__main__":

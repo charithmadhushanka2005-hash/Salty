@@ -183,11 +183,6 @@ export interface SaleRequest {
 export interface HealthStatus {
   status: string
   database_type: 'postgresql' | 'sqlite_temporary' | string
-  counts: {
-    stock_items: number
-    workers: number
-    bills: number
-  }
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {

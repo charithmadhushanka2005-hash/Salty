@@ -1,6 +1,6 @@
 # Salty Retail Manager
 
-Salty is a Vite + React frontend backed by a FastAPI API and a persistent SQLite database.
+Salty is a multi-tenant Vite + React retail manager. Its FastAPI API uses SQLite locally or PostgreSQL in production, with separate shop accounts and shop-scoped stock, workers, bills, and backups.
 
 ## Requirements
 
@@ -16,10 +16,12 @@ cd backend
 python -m venv venv
 .\venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
+$env:JWT_SECRET_KEY = "local-development-only-change-before-deploy"
+$env:HOST_ADMIN_PASSWORD = "1234@pass"
 uvicorn main:app --reload
 ```
 
-The API is available at `http://localhost:8000`. On first startup, it creates `backend\store.db`, its tables, three sample workers, and sample stock in all seven categories.
+The API is available at `http://localhost:8000`. On first startup, it creates `backend\store.db`, its tables, and a host admin account. New shop accounts start with empty inventory and worker lists. For local development, the default host phone number is `0768295010`; the password is `1234@pass` unless `HOST_ADMIN_PASSWORD` is set.
 
 In a second terminal at the project root, start the frontend:
 
@@ -69,6 +71,9 @@ The `--confirm` flag is required to reduce accidental data loss. Back up `store.
 2. **Configure and run the backend.** Install `backend\requirements.txt` in the server's Python environment, set `ALLOWED_ORIGINS` to the comma-separated, exact origins of the deployed frontend (scheme and hostname, no URL path), and start Uvicorn without reload mode. Example for PowerShell:
 
    ```powershell
+   $env:APP_ENV = "production"
+   $env:JWT_SECRET_KEY = "<set-a-long-random-secret-from-your-secret-manager>"
+   $env:HOST_ADMIN_PASSWORD = "<set-a-strong-host-admin-password>"
    $env:ALLOWED_ORIGINS = "https://shop.your-domain.example"
    cd backend
    .\venv\Scripts\Activate.ps1
@@ -77,10 +82,10 @@ The `--confirm` flag is required to reduce accidental data loss. Back up `store.
 
    For production, run Uvicorn under your host's process manager and put it behind an HTTPS reverse proxy. Restrict network access to the API port as appropriate. Configure `ALLOWED_ORIGINS` in the hosting service environment; the development origins are used only when it is unset.
 
-3. **Keep the database on persistent storage.** SQLite is stored at `backend\store.db` regardless of the server's working directory. Ensure the backend process can write to this directory and that the hosting platform does not discard it during deploys. Back up `store.db` regularly; stop the backend or use a consistent SQLite backup method before copying it.
+3. **Keep the database on persistent storage.** For production, set `DATABASE_URL` to a managed PostgreSQL connection string (the backend uses psycopg). SQLite is the local default and is stored at `backend\store.db` regardless of the server's working directory. If you use SQLite, ensure the backend process can write to the directory and that the hosting platform does not discard it during deploys. Back up persistent data regularly.
 
-The frontend API default is `http://localhost:8000/api`, suitable only for local development. Set `VITE_API_URL` to the reachable HTTPS API URL before a production build, and set `ALLOWED_ORIGINS` to the frontend's production origin.
+The frontend API default is `http://localhost:8000/api`, suitable only for local development. Set `VITE_API_URL` to the reachable HTTPS API URL before a production build, and set `ALLOWED_ORIGINS` to the frontend's production origin. `APP_ENV=production` requires both `JWT_SECRET_KEY` and `HOST_ADMIN_PASSWORD`; changing the host password environment value also updates the host account on startup.
 
-## Important security limitation
+## Authentication and tenant isolation
 
-The current API does not authenticate users or authorize requests. CORS only controls browser origins; it does not prevent non-browser clients from reading, changing, or deleting data. Do not expose this API to the public internet until an authentication layer is implemented or the API is protected by a properly configured private access gateway.
+Shop owners sign in with their phone number and password. Each authenticated account can access only its own stock, workers, bills, and backup export. The host portal is restricted to the host role. Use HTTPS in production, keep the JWT and host passwords in the hosting provider's secret manager, and never deploy with the local development defaults.

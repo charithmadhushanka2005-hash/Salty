@@ -12,10 +12,12 @@ from database import get_db
 from models import ShopAccount
 
 
-JWT_SECRET_KEY = os.getenv(
-    "JWT_SECRET_KEY",
-    "salty-pos-change-this-secret-key-in-prod",
-)
+APP_ENV = os.getenv("APP_ENV", "development").strip().lower()
+JWT_SECRET_KEY = os.getenv("JWT_SECRET_KEY")
+if not JWT_SECRET_KEY:
+    if APP_ENV == "production":
+        raise RuntimeError("JWT_SECRET_KEY must be configured in production.")
+    JWT_SECRET_KEY = "salty-local-development-only-secret"
 JWT_ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_DAYS = 7
 

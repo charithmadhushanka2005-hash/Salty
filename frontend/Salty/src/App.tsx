@@ -36,9 +36,12 @@ function App() {
     setWorkers([])
     setBills([])
     setHostOverview(null)
+    setHealth(null)
     setApiError('')
     setPage('Selling Page')
     setLoading(false)
+    setRetryCount(0)
+    setSyncing(false)
   }, [])
 
   useEffect(() => api.subscribeConnectionStatus(setConnectionStatus), [])
@@ -56,7 +59,8 @@ function App() {
   }, [])
 
   const refreshData = useCallback(async () => {
-    if (!currentUser) return
+    const sessionToken = api.getStoredAuthToken()
+    if (!currentUser || !sessionToken) return
     setSyncing(true)
     try {
       if (currentUser.role === 'host') {
@@ -64,6 +68,7 @@ function App() {
           api.getHostOverview(),
           api.getHealth(),
         ])
+        if (api.getStoredAuthToken() !== sessionToken) return
         setHostOverview(nextOverview)
         setHealth(nextHealth)
       } else {
@@ -73,6 +78,7 @@ function App() {
           api.getBills(),
           api.getHealth(),
         ])
+        if (api.getStoredAuthToken() !== sessionToken) return
         setStock(nextStock)
         setWorkers(nextWorkers)
         setBills(nextBills)
@@ -80,7 +86,7 @@ function App() {
       }
       setApiError('')
     } finally {
-      setSyncing(false)
+      if (api.getStoredAuthToken() === sessionToken) setSyncing(false)
     }
   }, [currentUser])
 

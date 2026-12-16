@@ -55,6 +55,13 @@ CATEGORY_PREFIXES = {
     "Others": "ot",
 }
 
+APP_ENV = os.getenv("APP_ENV", "development").strip().lower()
+HOST_ADMIN_PASSWORD = os.getenv("HOST_ADMIN_PASSWORD")
+if not HOST_ADMIN_PASSWORD:
+    if APP_ENV == "production":
+        raise RuntimeError("HOST_ADMIN_PASSWORD must be configured in production.")
+    HOST_ADMIN_PASSWORD = "1234@pass"
+
 
 def ensure_host_account() -> None:
     db = next(get_db())
@@ -70,11 +77,18 @@ def ensure_host_account() -> None:
                     shop_name="Salty Hosting Admin",
                     owner_name="Charith Madhushanka",
                     phone_number="0768295010",
-                    password_hash=hash_password("1234@pass"),
+                    password_hash=hash_password(HOST_ADMIN_PASSWORD),
                     role="host",
                     is_active=True,
                 )
             )
+            db.commit()
+        elif (
+            existing_host.role == "host"
+            and os.getenv("HOST_ADMIN_PASSWORD")
+            and not verify_password(HOST_ADMIN_PASSWORD, existing_host.password_hash)
+        ):
+            existing_host.password_hash = hash_password(HOST_ADMIN_PASSWORD)
             db.commit()
     finally:
         db.close()
@@ -135,11 +149,6 @@ def build_health_payload(db: Session) -> dict:
     return {
         "status": "ok",
         "database_type": get_database_type(engine),
-        "counts": {
-            "stock_items": db.query(StockItem).count(),
-            "workers": db.query(Worker).count(),
-            "bills": db.query(Bill).count(),
-        },
     }
 
 
