@@ -376,6 +376,7 @@ function App() {
                     shopName={currentUser.shop_name}
                     bills={bills}
                     workers={workers}
+                    onRefresh={refreshData}
                   />
                 )}
                 {page === 'Workers Information' && (

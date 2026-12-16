@@ -27,6 +27,8 @@ from models import Bill, BillItem, ShopAccount, StockItem, Worker
 from schemas import (
     CATEGORIES,
     AuthResponse,
+    BackupRestoreRequest,
+    BackupRestoreResponse,
     BillCreate,
     BillItemResponse,
     BillResponse,
@@ -832,6 +834,168 @@ def export_database_backup(
             "Content-Disposition": f'attachment; filename="{filename}"',
             "Cache-Control": "no-store",
         },
+    )
+
+
+@app.post(
+    "/api/backup/restore",
+    response_model=BackupRestoreResponse,
+)
+def restore_database_backup(
+    payload: BackupRestoreRequest,
+    current_shop: ShopAccount = Depends(get_current_shop),
+    db: Session = Depends(get_db),
+):
+    restored_workers = 0
+    restored_stock_items = 0
+    restored_bills = 0
+    restored_bill_items = 0
+
+    try:
+        workers_by_name = {
+            worker.name.strip().casefold(): worker
+            for worker in db.query(Worker)
+            .filter(Worker.shop_id == current_shop.id)
+            .all()
+        }
+        worker_refs_by_source: dict[int, Worker] = {}
+        for source_worker in payload.workers:
+            name = source_worker.name.strip()
+            if not name:
+                raise HTTPException(status_code=422, detail="Backup contains an empty worker name.")
+            worker = workers_by_name.get(name.casefold())
+            if worker is None:
+                worker = Worker(
+                    shop_id=current_shop.id,
+                    name=name,
+                    is_active=source_worker.is_active,
+                )
+                db.add(worker)
+                workers_by_name[name.casefold()] = worker
+                restored_workers += 1
+            worker_refs_by_source[source_worker.id] = worker
+        db.flush()
+
+        stock_by_code = {
+            item.code: item
+            for item in db.query(StockItem)
+            .filter(StockItem.shop_id == current_shop.id)
+            .all()
+        }
+        stock_refs_by_source: dict[int, StockItem] = {}
+        for source_item in payload.stock_items:
+            code = source_item.code.strip()
+            name = source_item.name.strip()
+            if not code or not name:
+                raise HTTPException(
+                    status_code=422,
+                    detail="Backup contains a stock item with an empty code or name.",
+                )
+            if source_item.category not in CATEGORIES:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"Backup contains an unsupported stock category: {source_item.category}.",
+                )
+            item = stock_by_code.get(code)
+            if item is None:
+                created_at = source_item.created_at
+                if created_at is not None and created_at.tzinfo is not None:
+                    created_at = created_at.astimezone(timezone.utc).replace(tzinfo=None)
+                item = StockItem(
+                    shop_id=current_shop.id,
+                    code=code,
+                    name=name,
+                    category=source_item.category,
+                    buying_price=source_item.buying_price,
+                    quantity=source_item.quantity,
+                    created_at=created_at or datetime.utcnow(),
+                )
+                db.add(item)
+                stock_by_code[code] = item
+                restored_stock_items += 1
+            stock_refs_by_source[source_item.id] = item
+        db.flush()
+
+        existing_bill_numbers = {
+            bill_number
+            for (bill_number,) in db.query(Bill.bill_number)
+            .filter(Bill.shop_id == current_shop.id)
+            .all()
+        }
+        bill_refs_by_source: dict[int, Bill] = {}
+        source_bill_ids = {source_bill.id for source_bill in payload.bills}
+        for source_bill in payload.bills:
+            bill_number = source_bill.bill_number.strip()
+            if not bill_number:
+                raise HTTPException(status_code=422, detail="Backup contains an empty bill number.")
+            if bill_number in existing_bill_numbers:
+                continue
+            bill = Bill(
+                shop_id=current_shop.id,
+                bill_number=bill_number,
+                customer_name=source_bill.customer_name.strip(),
+                created_at=source_bill.created_at,
+                grand_total=source_bill.grand_total,
+            )
+            db.add(bill)
+            existing_bill_numbers.add(bill_number)
+            bill_refs_by_source[source_bill.id] = bill
+            restored_bills += 1
+        db.flush()
+
+        for source_item in payload.bill_items:
+            if source_item.bill_id not in source_bill_ids:
+                raise HTTPException(
+                    status_code=422,
+                    detail="Backup contains a bill item with no matching bill.",
+                )
+            bill = bill_refs_by_source.get(source_item.bill_id)
+            if bill is None:
+                continue
+            stock_item = stock_refs_by_source.get(source_item.stock_item_id)
+            if stock_item is None:
+                stock_item = stock_by_code.get(source_item.item_code.strip())
+            worker = worker_refs_by_source.get(source_item.worker_id)
+            if worker is None:
+                worker = workers_by_name.get(source_item.worker_name.strip().casefold())
+            if stock_item is None or worker is None:
+                raise HTTPException(
+                    status_code=422,
+                    detail="Backup contains a bill item with no matching stock item or worker.",
+                )
+            bill.items.append(
+                BillItem(
+                    stock_item_id=stock_item.id,
+                    item_code=source_item.item_code,
+                    item_name=source_item.item_name,
+                    category=source_item.category,
+                    quantity=source_item.quantity,
+                    buying_price=source_item.buying_price,
+                    selling_price=source_item.selling_price,
+                    worker_id=worker.id,
+                    worker_name=source_item.worker_name,
+                )
+            )
+            restored_bill_items += 1
+        db.commit()
+    except HTTPException:
+        db.rollback()
+        raise
+    except IntegrityError as error:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="Backup restore conflicted with existing shop data. Please retry.",
+        ) from error
+    except Exception:
+        db.rollback()
+        raise
+
+    return BackupRestoreResponse(
+        restored_workers=restored_workers,
+        restored_stock_items=restored_stock_items,
+        restored_bills=restored_bills,
+        restored_bill_items=restored_bill_items,
     )
 
 

@@ -1,5 +1,6 @@
 import os
 from typing import Optional, Sequence, Tuple
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from sqlalchemy import (
     Column,
@@ -57,13 +58,36 @@ def create_db_engine(database_url: str):
             cursor.close()
 
         return sqlite_engine
+    parsed_url = urlsplit(normalized_url)
+    if parsed_url.scheme.startswith("postgresql"):
+        query_parameters = [
+            (key, value)
+            for key, value in parse_qsl(parsed_url.query, keep_blank_values=True)
+            if key.lower() != "channel_binding"
+        ]
+        host = (parsed_url.hostname or "").lower()
+        is_local_or_internal = (
+            host in {"localhost", "127.0.0.1", "::1"} or "." not in host
+        )
+        has_sslmode = any(key.lower() == "sslmode" for key, _ in query_parameters)
+        if host and not is_local_or_internal and not has_sslmode:
+            query_parameters.append(("sslmode", "require"))
+        normalized_url = urlunsplit(
+            (
+                parsed_url.scheme,
+                parsed_url.netloc,
+                parsed_url.path,
+                urlencode(query_parameters, doseq=True),
+                parsed_url.fragment,
+            )
+        )
     return create_engine(
         normalized_url,
         pool_pre_ping=True,
         pool_recycle=240,
         pool_size=5,
         max_overflow=10,
-        connect_args={"connect_timeout": 10},
+        connect_args={"connect_timeout": 15},
     )
 
 

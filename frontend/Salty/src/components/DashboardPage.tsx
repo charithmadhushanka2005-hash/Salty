@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState, type ChangeEvent } from 'react'
 import * as api from '../api'
 import BillReceipt from './BillReceipt'
 import { CATEGORIES, type Bill, type Category, type Worker } from '../types'
@@ -9,6 +9,7 @@ interface DashboardPageProps {
   shopName: string
   bills: Bill[]
   workers: Worker[]
+  onRefresh: () => Promise<void>
 }
 
 interface Totals {
@@ -302,7 +303,7 @@ function SalesChart({ points, perspective }: { points: ChartPoint[]; perspective
   )
 }
 
-export default function DashboardPage({ shopName, bills, workers }: DashboardPageProps) {
+export default function DashboardPage({ shopName, bills, workers, onRefresh }: DashboardPageProps) {
   const [initialDate] = useState(() => new Date())
   const [perspective, setPerspective] = useState<Perspective>('daily')
   const [selectedDate, setSelectedDate] = useState(() => localDateKey(initialDate))
@@ -311,6 +312,8 @@ export default function DashboardPage({ shopName, bills, workers }: DashboardPag
   const [selectedBill, setSelectedBill] = useState<Bill | null>(null)
   const [backupMessage, setBackupMessage] = useState('')
   const [downloadingBackup, setDownloadingBackup] = useState(false)
+  const [restoringBackup, setRestoringBackup] = useState(false)
+  const backupFileInput = useRef<HTMLInputElement>(null)
   const today = localDateKey(initialDate)
   const activeDate = validDateKey(selectedDate) ? selectedDate : today
   const activeMonth = validMonthKey(selectedMonth) ? selectedMonth : localMonthKey(initialDate)
@@ -436,6 +439,34 @@ export default function DashboardPage({ shopName, bills, workers }: DashboardPag
     }
   }
 
+  async function handleRestoreBackup(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.currentTarget.files?.[0]
+    if (!file) return
+
+    setRestoringBackup(true)
+    setBackupMessage('')
+    try {
+      const summary = await api.restoreDatabaseBackup(file)
+      const successMessage =
+        `Backup restored: ${summary.restored_stock_items} stock items, ` +
+        `${summary.restored_workers} workers, ${summary.restored_bills} bills, ` +
+        `and ${summary.restored_bill_items} bill items.`
+      setBackupMessage(successMessage)
+      try {
+        await onRefresh()
+      } catch (error) {
+        setBackupMessage(
+          `${successMessage} Dashboard refresh failed: ${error instanceof Error ? error.message : 'unknown error'}`,
+        )
+      }
+    } catch (error) {
+      setBackupMessage(error instanceof Error ? error.message : 'Could not restore this backup.')
+    } finally {
+      setRestoringBackup(false)
+      if (backupFileInput.current) backupFileInput.current.value = ''
+    }
+  }
+
   return (
     <div className="page-content dashboard-page">
       <div className="page-heading dashboard-heading">
@@ -445,9 +476,31 @@ export default function DashboardPage({ shopName, bills, workers }: DashboardPag
           <p className="heading-subtitle">Sales, profit and product performance for your shop.</p>
         </div>
         <div className="dashboard-actions">
-          <button type="button" className="button button-backup" onClick={handleDownloadBackup} disabled={downloadingBackup}>
+          <button
+            type="button"
+            className="button button-backup"
+            onClick={handleDownloadBackup}
+            disabled={downloadingBackup || restoringBackup}
+          >
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0-4-4m4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" /></svg>
             {downloadingBackup ? 'Downloading backup...' : 'Download Full Backup'}
+          </button>
+          <input
+            ref={backupFileInput}
+            type="file"
+            accept=".json,application/json"
+            className="sr-only"
+            aria-label="Choose a JSON backup file to restore"
+            onChange={handleRestoreBackup}
+          />
+          <button
+            type="button"
+            className="button button-backup"
+            onClick={() => backupFileInput.current?.click()}
+            disabled={downloadingBackup || restoringBackup}
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m0 0L8 8m4-4 4 4M4 14v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5" /></svg>
+            {restoringBackup ? 'Restoring backup...' : 'Restore Backup'}
           </button>
         </div>
       </div>

@@ -137,3 +137,55 @@ class HostOverviewResponse(BaseModel):
     total_stock_items: int
     total_bills: int
     shops: List[HostShopSummary]
+
+
+class BackupStockItem(BaseModel):
+    id: int = Field(gt=0)
+    code: str = Field(min_length=1, max_length=50)
+    name: str = Field(min_length=1, max_length=255)
+    category: str = Field(min_length=1, max_length=100)
+    buying_price: float = Field(ge=0, allow_inf_nan=False)
+    quantity: int = Field(ge=0)
+    created_at: Optional[datetime] = None
+
+
+class BackupWorker(BaseModel):
+    id: int = Field(gt=0)
+    name: str = Field(min_length=1, max_length=150)
+    is_active: bool = True
+
+
+class BackupBill(BaseModel):
+    id: int = Field(gt=0)
+    bill_number: str = Field(min_length=1, max_length=100)
+    customer_name: str = Field(default="", max_length=255)
+    created_at: str = Field(min_length=1, max_length=100)
+    grand_total: float = Field(ge=0, allow_inf_nan=False)
+
+
+class BackupBillItem(BaseModel):
+    id: int = Field(gt=0)
+    bill_id: int = Field(gt=0)
+    stock_item_id: int = Field(gt=0)
+    item_code: str = Field(min_length=1, max_length=50)
+    item_name: str = Field(min_length=1, max_length=255)
+    category: str = Field(min_length=1, max_length=100)
+    quantity: int = Field(gt=0)
+    buying_price: float = Field(ge=0, allow_inf_nan=False)
+    selling_price: float = Field(ge=0, allow_inf_nan=False)
+    worker_id: int = Field(gt=0)
+    worker_name: str = Field(min_length=1, max_length=150)
+
+
+class BackupRestoreRequest(BaseModel):
+    stock_items: List[BackupStockItem]
+    workers: List[BackupWorker]
+    bills: List[BackupBill]
+    bill_items: List[BackupBillItem] = Field(default_factory=list)
+
+
+class BackupRestoreResponse(BaseModel):
+    restored_workers: int
+    restored_stock_items: int
+    restored_bills: int
+    restored_bill_items: int

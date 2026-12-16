@@ -193,6 +193,13 @@ export interface HealthStatus {
   database: 'postgresql' | 'sqlite'
 }
 
+export interface BackupRestoreSummary {
+  restored_workers: number
+  restored_stock_items: number
+  restored_bills: number
+  restored_bill_items: number
+}
+
 async function fetchApiResponse(path: string, init?: RequestInit): Promise<Response> {
   const method = (init?.method ?? 'GET').toUpperCase()
   const canRetry =
@@ -477,4 +484,28 @@ export async function downloadDatabaseBackup(): Promise<string> {
     URL.revokeObjectURL(objectUrl)
   }
   return filename
+}
+
+export async function restoreDatabaseBackup(file: File): Promise<BackupRestoreSummary> {
+  let contents: string
+  try {
+    contents = await file.text()
+  } catch {
+    throw new Error('Could not read the selected backup file.')
+  }
+
+  let backup: unknown
+  try {
+    backup = JSON.parse(contents) as unknown
+  } catch {
+    throw new Error('The selected file is not valid JSON.')
+  }
+  if (!backup || typeof backup !== 'object' || Array.isArray(backup)) {
+    throw new Error('The selected file does not contain a valid backup object.')
+  }
+
+  return apiFetch<BackupRestoreSummary>('/backup/restore', {
+    method: 'POST',
+    body: JSON.stringify(backup),
+  })
 }
