@@ -8,23 +8,43 @@ DEFAULT_DATABASE_PATH = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "store.db"
 )
 DATABASE_PATH = os.getenv("DATABASE_PATH", DEFAULT_DATABASE_PATH)
-DATABASE_URL = os.getenv("DATABASE_URL")
 
-if DATABASE_URL:
-    if DATABASE_URL.startswith("postgres://"):
-        DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql://", 1)
-else:
+
+def normalize_database_url(url: str) -> str:
+    """Convert legacy postgres:// URLs to SQLAlchemy's postgresql:// scheme."""
+    trimmed = url.strip()
+    if trimmed.startswith("postgres://"):
+        return trimmed.replace("postgres://", "postgresql://", 1)
+    return trimmed
+
+
+def resolve_database_url() -> str:
+    env_url = os.getenv("DATABASE_URL")
+    if env_url and env_url.strip():
+        return normalize_database_url(env_url)
     db_dir = os.path.dirname(os.path.abspath(DATABASE_PATH))
     if db_dir:
         os.makedirs(db_dir, exist_ok=True)
-    DATABASE_URL = f"sqlite:///{DATABASE_PATH}"
+    return f"sqlite:///{DATABASE_PATH}"
 
-connect_args = {"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {}
 
-engine = create_engine(
-    DATABASE_URL,
-    connect_args=connect_args,
-)
+def create_db_engine(database_url: str):
+    """Create a SQLAlchemy engine configured for PostgreSQL or local SQLite."""
+    normalized_url = normalize_database_url(database_url)
+    if normalized_url.startswith("sqlite"):
+        return create_engine(
+            normalized_url,
+            connect_args={"check_same_thread": False},
+        )
+    return create_engine(
+        normalized_url,
+        pool_pre_ping=True,
+        pool_recycle=300,
+    )
+
+
+DATABASE_URL = resolve_database_url()
+engine = create_db_engine(DATABASE_URL)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()
 

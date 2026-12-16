@@ -4,6 +4,65 @@ const API_BASE_URL = (
   import.meta.env.VITE_API_URL || 'http://localhost:8000/api'
 ).replace(/\/+$/, '')
 
+export const WAKE_UP_STATUS_MESSAGE =
+  'Connecting to server (may take ~30s if waking up)...'
+
+const MAX_GET_RETRIES = 3
+const RETRY_DELAYS_MS = [3000, 6000, 10000]
+const REQUEST_TIMEOUT_MS = 20000
+const SLOW_REQUEST_THRESHOLD_MS = 1500
+const RETRYABLE_STATUS_CODES = new Set([502, 503, 504])
+
+type StatusListener = (status: string) => void
+
+const statusListeners = new Set<StatusListener>()
+const wakingRequestIds = new Set<number>()
+let nextRequestId = 0
+let currentStatus = ''
+
+function publishStatus() {
+  const nextStatus = wakingRequestIds.size > 0 ? WAKE_UP_STATUS_MESSAGE : ''
+  if (nextStatus === currentStatus) return
+  currentStatus = nextStatus
+  for (const listener of statusListeners) {
+    listener(currentStatus)
+  }
+}
+
+export function getConnectionStatus(): string {
+  return currentStatus
+}
+
+export function subscribeConnectionStatus(listener: StatusListener): () => void {
+  statusListeners.add(listener)
+  listener(currentStatus)
+  return () => {
+    statusListeners.delete(listener)
+  }
+}
+
+class RetryableRequestError extends Error {}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+async function fetchWithTimeout(url: string, init?: RequestInit): Promise<Response> {
+  if (init?.signal) {
+    return fetch(url, init)
+  }
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS)
+  try {
+    return await fetch(url, {
+      ...init,
+      signal: controller.signal,
+    })
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 interface ApiErrorDetail {
   msg: string
 }
@@ -55,23 +114,66 @@ export interface SaleRequest {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(`${API_BASE_URL}${path}`, {
-    ...init,
-    headers: {
-      'Content-Type': 'application/json',
-      ...init?.headers,
-    },
-  })
-  if (!response.ok) {
-    const body = await response.json().catch(() => null) as ApiErrorResponse | null
-    const detail = body?.detail
-    const message = Array.isArray(detail)
-      ? detail.map((entry) => entry.msg).join(' ')
-      : detail
-    throw new Error(message || `Request failed (${response.status}).`)
+  const method = (init?.method ?? 'GET').toUpperCase()
+  const canRetry = method === 'GET' && !init?.signal
+  const maxAttempts = canRetry ? MAX_GET_RETRIES + 1 : 1
+  const requestId = ++nextRequestId
+  const slowTimer = setTimeout(() => {
+    wakingRequestIds.add(requestId)
+    publishStatus()
+  }, SLOW_REQUEST_THRESHOLD_MS)
+
+  try {
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      try {
+        const response = await fetchWithTimeout(`${API_BASE_URL}${path}`, {
+          ...init,
+          headers: {
+            'Content-Type': 'application/json',
+            ...init?.headers,
+          },
+        })
+
+        if (!response.ok) {
+          if (canRetry && RETRYABLE_STATUS_CODES.has(response.status) && attempt < maxAttempts - 1) {
+            throw new RetryableRequestError(`Server unavailable (${response.status}).`)
+          }
+          const body = await response.json().catch(() => null) as ApiErrorResponse | null
+          const detail = body?.detail
+          const message = Array.isArray(detail)
+            ? detail.map((entry) => entry.msg).join(' ')
+            : detail
+          throw new Error(message || `Request failed (${response.status}).`)
+        }
+
+        if (response.status === 204) return undefined as T
+        return await (response.json() as Promise<T>)
+      } catch (error) {
+        const isNetworkOrTimeoutError =
+          error instanceof RetryableRequestError ||
+          error instanceof TypeError ||
+          (error instanceof DOMException && error.name === 'AbortError')
+
+        if (canRetry && isNetworkOrTimeoutError && attempt < maxAttempts - 1) {
+          wakingRequestIds.add(requestId)
+          publishStatus()
+          const retryDelay = RETRY_DELAYS_MS[attempt] ?? RETRY_DELAYS_MS[RETRY_DELAYS_MS.length - 1]
+          await delay(retryDelay)
+          continue
+        }
+
+        if (error instanceof DOMException && error.name === 'AbortError') {
+          throw new Error('Request timed out while waiting for the server.')
+        }
+        throw error
+      }
+    }
+    throw new Error('Could not reach the server.')
+  } finally {
+    clearTimeout(slowTimer)
+    wakingRequestIds.delete(requestId)
+    publishStatus()
   }
-  if (response.status === 204) return undefined as T
-  return response.json() as Promise<T>
 }
 
 function mapStock(item: ApiStockItem): StockItem {

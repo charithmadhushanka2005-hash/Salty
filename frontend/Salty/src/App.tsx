@@ -20,6 +20,9 @@ function App() {
   const [apiError, setApiError] = useState('')
   const [retryCount, setRetryCount] = useState(0)
   const [syncing, setSyncing] = useState(false)
+  const [connectionStatus, setConnectionStatus] = useState(() => api.getConnectionStatus())
+
+  useEffect(() => api.subscribeConnectionStatus(setConnectionStatus), [])
 
   const refreshData = useCallback(async () => {
     setSyncing(true)
@@ -104,7 +107,17 @@ function App() {
         <div className="topbar-right">
           <div className="store-indicator">
             <span className={`online-dot ${apiError ? 'offline' : ''}`} />
-            <span>{apiError ? 'Backend unavailable' : loading ? 'Connecting...' : syncing ? 'Syncing...' : 'Store open'}</span>
+            <span>
+              {apiError
+                ? 'Backend unavailable'
+                : connectionStatus
+                  ? 'Waking server...'
+                  : loading
+                    ? 'Connecting...'
+                    : syncing
+                      ? 'Syncing...'
+                      : 'Store open'}
+            </span>
           </div>
           <div className="avatar">S</div>
         </div>
@@ -112,7 +125,7 @@ function App() {
 
       <main>
         {loading ? (
-          <div className="page-content"><p role="status">Connecting to the shop database...</p></div>
+          <div className="page-content"><p role="status">{connectionStatus || 'Connecting to the shop database...'}</p></div>
         ) : apiError ? (
           <div className="page-content">
             <p className="form-error" role="alert">Could not connect to the backend: {apiError}. Start it with <code>uvicorn main:app --reload</code> from the backend folder.</p>
@@ -124,7 +137,11 @@ function App() {
           </div>
         ) : (
           <>
-            {syncing && <p className="sample-history-message" role="status">Syncing with the shop database…</p>}
+            {(connectionStatus || syncing) && (
+              <p className="sample-history-message" role="status">
+                {connectionStatus || 'Syncing with the shop database…'}
+              </p>
+            )}
             {page === 'Selling Page' && (
               <SellingPage stock={stock} workers={workers} bills={bills} onRefresh={refreshData} />
             )}
@@ -154,7 +171,15 @@ function App() {
         <span>© {currentYear} Salty Retail</span>
         <span>
           <span className={`online-dot ${apiError ? 'offline' : ''}`} />
-          {apiError ? 'Backend unavailable' : loading ? 'Connecting to the shop database' : syncing ? 'Syncing with the shop database' : 'Connected to the shop database'}
+          {apiError
+            ? 'Backend unavailable'
+            : connectionStatus
+              ? connectionStatus
+              : loading
+                ? 'Connecting to the shop database'
+                : syncing
+                  ? 'Syncing with the shop database'
+                  : 'Connected to the shop database'}
         </span>
       </footer>
     </div>

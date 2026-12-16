@@ -1,17 +1,13 @@
 import argparse
 
-from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
-from database import Base, DATABASE_URL
+from database import Base, DATABASE_URL, create_db_engine
 from models import AppSetting, Bill, BillItem, StockItem
 
 
 def reset_database(database_url: str = DATABASE_URL) -> tuple[int, int]:
-    engine = create_engine(
-        database_url,
-        connect_args={"check_same_thread": False} if database_url.startswith("sqlite") else {},
-    )
+    engine = create_db_engine(database_url)
     try:
         Base.metadata.create_all(bind=engine)
         with Session(engine) as db:
@@ -41,7 +37,7 @@ def main():
     parser.add_argument(
         "--database-url",
         default=DATABASE_URL,
-        help="SQLAlchemy database URL (defaults to backend/store.db).",
+        help="SQLAlchemy database URL (defaults to DATABASE_URL env var or backend/store.db).",
     )
     parser.add_argument(
         "--confirm",
