@@ -27,6 +27,7 @@ export interface BrandedPdfOptions {
   reportTitle: string
   filename: string
   summaryCards?: PdfSummaryCard[]
+  summaryCardColumns?: number
   sections: PdfSection[]
   categories?: ShopCategory[]
   closingText?: string
@@ -235,19 +236,23 @@ export function generateBrandedPdf(options: BrandedPdfOptions): void {
   const doc = new jsPDF({ orientation: options.orientation ?? 'portrait', unit: 'mm', format: 'a4' })
   const pageWidth = doc.internal.pageSize.getWidth()
   const pageHeight = doc.internal.pageSize.getHeight()
+  const margin = MARGIN
   drawBrandedHeader(doc, options, pageWidth)
 
   let cursorY = 57
   const summaryCards = options.summaryCards ?? []
   if (summaryCards.length > 0) {
-    const columnCount = Math.min(3, summaryCards.length)
+    const columnCount = Math.min(
+      Math.max(1, options.summaryCardColumns ?? 3),
+      summaryCards.length,
+    )
     const gap = 4
-    const cardWidth = (pageWidth - MARGIN * 2 - gap * (columnCount - 1)) / columnCount
+    const cardWidth = (pageWidth - margin * 2 - gap * (columnCount - 1)) / columnCount
     const cardHeight = 19
     for (let index = 0; index < summaryCards.length; index += 1) {
       const row = Math.floor(index / columnCount)
       const column = index % columnCount
-      const x = MARGIN + column * (cardWidth + gap)
+      const x = margin + column * (cardWidth + gap)
       const y = cursorY + row * (cardHeight + gap)
       const card = summaryCards[index]
       doc.setFillColor(...SLATE)
@@ -269,12 +274,12 @@ export function generateBrandedPdf(options: BrandedPdfOptions): void {
   for (const section of options.sections) {
     if (cursorY > pageHeight - 38) {
       doc.addPage()
-      cursorY = MARGIN
+      cursorY = margin
     }
     doc.setTextColor(...NAVY)
     doc.setFont('helvetica', 'bold')
     doc.setFontSize(11)
-    doc.text(section.title, MARGIN, cursorY, { maxWidth: pageWidth - MARGIN * 2 })
+    doc.text(section.title, margin, cursorY, { maxWidth: pageWidth - margin * 2 })
 
     const columnStyles = Object.fromEntries(
       section.columns.flatMap((column, index) =>
@@ -294,7 +299,7 @@ export function generateBrandedPdf(options: BrandedPdfOptions): void {
         }),
       ),
       startY: cursorY + 3,
-      margin: { left: MARGIN, right: MARGIN, bottom: 17 },
+      margin: { left: margin, right: margin, bottom: 17 },
       theme: 'grid',
       showHead: 'everyPage',
       headStyles: {
@@ -321,15 +326,15 @@ export function generateBrandedPdf(options: BrandedPdfOptions): void {
 
     cursorY = tableFinalY + 7
     if (section.afterTable) {
-      if (cursorY > pageHeight - 20) {
+      if (cursorY > pageHeight - 28) {
         doc.addPage()
-        cursorY = MARGIN
+        cursorY = margin + 10
       }
       doc.setTextColor(...NAVY)
       doc.setFont('helvetica', 'bold')
       doc.setFontSize(10)
-      doc.text(section.afterTable, MARGIN, cursorY, {
-        maxWidth: pageWidth - MARGIN * 2,
+      doc.text(section.afterTable, pageWidth - margin, cursorY, {
+        maxWidth: pageWidth - margin * 2,
         align: 'right',
       })
       cursorY += 9
@@ -339,13 +344,13 @@ export function generateBrandedPdf(options: BrandedPdfOptions): void {
   if (options.closingText) {
     if (cursorY > pageHeight - 22) {
       doc.addPage()
-      cursorY = MARGIN
+      cursorY = margin
     }
     doc.setTextColor(71, 85, 105)
     doc.setFont('helvetica', 'italic')
     doc.setFontSize(9)
-    doc.text(options.closingText, MARGIN, cursorY, {
-      maxWidth: pageWidth - MARGIN * 2,
+    doc.text(options.closingText, pageWidth / 2, cursorY, {
+      maxWidth: pageWidth - margin * 2,
       align: 'center',
     })
   }
@@ -587,6 +592,7 @@ export function downloadBillReceiptPdf({
       { label: 'Served By', value: servedBy },
       { label: 'Grand Total', value: formatPdfMoney(bill.grandTotal) },
     ],
+    summaryCardColumns: 2,
     sections: [
       {
         title: 'Purchased Items',
