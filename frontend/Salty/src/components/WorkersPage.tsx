@@ -1,4 +1,5 @@
-import { useMemo, useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useState, type FormEvent } from 'react'
+import * as api from '../api'
 import type { Bill, Worker } from '../types'
 
 interface WorkersPageProps {
@@ -6,7 +7,6 @@ interface WorkersPageProps {
   ownerName: string
   shopPhoneNumber: string
   workers: Worker[]
-  bills: Bill[]
   onAddWorker: (name: string) => Promise<void>
   onEditWorker: (id: string, name: string) => Promise<void>
   onDeleteWorker: (id: string) => Promise<void>
@@ -32,7 +32,6 @@ export default function WorkersPage({
   ownerName,
   shopPhoneNumber,
   workers,
-  bills,
   onAddWorker,
   onEditWorker,
   onDeleteWorker,
@@ -44,6 +43,24 @@ export default function WorkersPage({
   const [editError, setEditError] = useState('')
   const [savingWorker, setSavingWorker] = useState(false)
   const [pdfError, setPdfError] = useState('')
+  const [allBills, setAllBills] = useState<Bill[]>([])
+  const [loadingSalesHistory, setLoadingSalesHistory] = useState(true)
+  const [salesHistoryError, setSalesHistoryError] = useState('')
+
+  useEffect(() => {
+    const controller = new AbortController()
+    api.getAllBills({ signal: controller.signal })
+      .then(setAllBills)
+      .catch((error: unknown) => {
+        if (!controller.signal.aborted) {
+          setSalesHistoryError(error instanceof Error ? error.message : 'Could not load worker sales history.')
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoadingSalesHistory(false)
+      })
+    return () => controller.abort()
+  }, [])
 
   const workerSales = useMemo(() => {
     const totals = new Map(workers.map((worker) => [
@@ -54,7 +71,7 @@ export default function WorkersPage({
     const workersByName = new Map(
       workers.map((worker) => [worker.name.trim().toLowerCase(), worker]),
     )
-    for (const bill of bills) {
+    for (const bill of allBills) {
       const workerIdsInBill = new Set<string>()
       for (const item of bill.items) {
         const worker = item.workerId
@@ -72,7 +89,7 @@ export default function WorkersPage({
       }
     }
     return totals
-  }, [bills, workers])
+  }, [allBills, workers])
 
   async function downloadWorkersPdf() {
     try {
@@ -199,6 +216,8 @@ export default function WorkersPage({
         </button>
       </div>
       {pdfError && <p className="form-error" role="alert">{pdfError}</p>}
+      {salesHistoryError && <p className="form-error" role="alert">{salesHistoryError}</p>}
+      {loadingSalesHistory && <p className="status-message" role="status">Loading all-time worker sales...</p>}
       {savingWorker && <p className="status-message" role="status">Saving worker changes...</p>}
 
       <section className="panel worker-add-panel">

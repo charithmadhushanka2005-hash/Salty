@@ -1,6 +1,6 @@
 # Salty Retail Manager
 
-Salty is a multi-tenant Vite + React retail manager. Its FastAPI API uses SQLite locally or PostgreSQL in production, with separate shop accounts and shop-scoped stock, workers, bills, and backups.
+Salty is a multi-tenant Vite + React retail manager. Its FastAPI API uses SQLite locally or PostgreSQL in production, with separate shop accounts and shop-scoped stock, workers, bills, and backups. Automatic cleanup never removes business records; a Host can explicitly delete a shop and its associated records.
 
 ## Requirements
 
@@ -33,29 +33,7 @@ npm run dev
 
 Open the Vite URL (normally `http://localhost:5173`). Both servers must be running to use the app. If PowerShell blocks activation, run `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass` in that terminal before activating the virtual environment.
 
-## Backend API checks
-
-Install the test-only dependency and run the automated API tests from `backend`:
-
-```powershell
-python -m pip install -r requirements-test.txt
-$env:HOST_ADMIN_PASSWORD = "<same-local-host-password>"
-python verify_api.py
-```
-
-The tests use a temporary SQLite database and remove it when finished; they do not modify `backend\store.db`.
-
-## Pre-launch data reset
-
-Back up the database first. Then stop the backend and run this from `backend`:
-
-```powershell
-python reset_for_launch.py --confirm
-```
-
-This permanently deletes all bills, bill line items, and stock items from `backend\store.db` while preserving worker records. The API will not recreate sample inventory after this reset. Add your real stock through the Stock Quantity page before opening the store.
-
-The `--confirm` flag is required to reduce accidental data loss. Back up `store.db` first; this operation cannot be undone.
+Local verification utilities and reset scripts are intentionally excluded from Git and Docker. Run tests against an isolated temporary database and remove it after verification; never use production business data for tests.
 
 ## Production deployment
 
@@ -88,6 +66,8 @@ The `--confirm` flag is required to reduce accidental data loss. Back up `store.
 The Docker image contains only the backend runtime modules; local database files, API verification tools, and the manual reset utility are excluded from the build context and image.
 
 The frontend API default is `http://localhost:8000/api` in development and `/api` in production. Set `VITE_API_URL` only when the production API is hosted on another origin, and set `ALLOWED_ORIGINS` to the frontend's production origin. `HOST_ADMIN_PASSWORD` is required at startup; in production, also configure `JWT_SECRET_KEY` in the hosting provider's secret manager. Changing the host password environment value updates the host account.
+
+The bills API accepts bounded `days` or `start_date`/`end_date` queries and paginates results. The Host Portal's Database Storage card reports read-only table counts and PostgreSQL size/dead-tuple estimates. JSON backup restore is limited to 10 MB.
 
 ## Authentication and tenant isolation
 

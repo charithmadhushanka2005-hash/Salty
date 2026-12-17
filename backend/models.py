@@ -30,7 +30,7 @@ DEFAULT_CATEGORIES = (
 class ShopAccount(Base):
     __tablename__ = "shops"
 
-    id = Column(Integer, primary_key=True, index=True)
+    id = Column(Integer, primary_key=True)
     shop_name = Column(String(150), nullable=False)
     owner_name = Column(String(150), nullable=False)
     phone_number = Column(String(30), unique=True, nullable=False, index=True)
@@ -57,12 +57,11 @@ class ShopCategory(Base):
         UniqueConstraint("shop_id", "name", name="uq_shop_category_name"),
     )
 
-    id = Column(Integer, primary_key=True, index=True)
+    id = Column(Integer, primary_key=True)
     shop_id = Column(
         Integer,
         ForeignKey("shops.id", ondelete="CASCADE"),
         nullable=False,
-        index=True,
     )
     name = Column(String(60), nullable=False)
     code_prefix = Column(String(2), nullable=False)
@@ -83,14 +82,13 @@ class StockItem(Base):
         Index("ix_stock_items_shop_id_category", "shop_id", "category"),
     )
 
-    id = Column(Integer, primary_key=True, index=True)
+    id = Column(Integer, primary_key=True)
     shop_id = Column(
         Integer,
         ForeignKey("shops.id", ondelete="CASCADE"),
         nullable=False,
-        index=True,
     )
-    code = Column(String(50), nullable=False, index=True)
+    code = Column(String(50), nullable=False)
     name = Column(String(255), nullable=False)
     category = Column(String(100), nullable=False)
     buying_price = Column(Float, nullable=False)
@@ -103,7 +101,7 @@ class StockItem(Base):
 class Worker(Base):
     __tablename__ = "workers"
 
-    id = Column(Integer, primary_key=True, index=True)
+    id = Column(Integer, primary_key=True)
     shop_id = Column(
         Integer,
         ForeignKey("shops.id", ondelete="CASCADE"),
@@ -123,14 +121,13 @@ class Bill(Base):
         Index("ix_bills_shop_id_created_at", "shop_id", "created_at"),
     )
 
-    id = Column(Integer, primary_key=True, index=True)
+    id = Column(Integer, primary_key=True)
     shop_id = Column(
         Integer,
         ForeignKey("shops.id", ondelete="CASCADE"),
         nullable=False,
-        index=True,
     )
-    bill_number = Column(String(100), nullable=False, index=True)
+    bill_number = Column(String(100), nullable=False)
     customer_name = Column(String(255), nullable=False, default="")
     customer_phone = Column(String(30), nullable=True)
     payment_method = Column(String(20), nullable=False, default="cash")
@@ -151,7 +148,7 @@ class Bill(Base):
 class BillItem(Base):
     __tablename__ = "bill_items"
 
-    id = Column(Integer, primary_key=True, index=True)
+    id = Column(Integer, primary_key=True)
     bill_id = Column(
         Integer,
         ForeignKey("bills.id", ondelete="CASCADE"),

@@ -2,17 +2,18 @@ import math
 import os
 import re
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import date, datetime, time as datetime_time, timedelta, timezone
 from pathlib import Path
 from typing import List
 
-from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from sqlalchemy import func, text
+from pydantic import ValidationError
+from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError, OperationalError, SQLAlchemyError
 from sqlalchemy.orm import Session, selectinload
 
@@ -28,7 +29,6 @@ from database import (
     engine,
     get_database_type,
     get_db,
-    run_safe_column_migrations,
     run_safe_migrations,
 )
 from models import (
@@ -50,6 +50,7 @@ from schemas import (
     CategoryCreate,
     CategoryResponse,
     HostOverviewResponse,
+    HostStorageResponse,
     HostShopSummary,
     RestockRequest,
     ShopLoginRequest,
@@ -66,6 +67,15 @@ from schemas import (
 
 
 HOST_ADMIN_PASSWORD = os.getenv("HOST_ADMIN_PASSWORD")
+MAX_BACKUP_BYTES = 10 * 1024 * 1024
+NEON_FREE_QUOTA_BYTES = 1024 * 1024 * 1024
+POSTGRES_TABLE_STORAGE_QUERY = """
+    SELECT relname AS table_name,
+           pg_total_relation_size(relid)::BIGINT AS size_bytes,
+           n_dead_tup::BIGINT AS dead_tuples
+    FROM pg_stat_user_tables
+    WHERE schemaname = current_schema()
+"""
 
 
 def ensure_host_account() -> None:
@@ -106,6 +116,9 @@ def ensure_host_account() -> None:
         if not is_new:
             configure_account(host_account)
         try:
+            if is_new:
+                db.flush()
+                add_default_categories(db, host_account.id)
             db.commit()
         except IntegrityError:
             db.rollback()
@@ -125,10 +138,8 @@ def ensure_host_account() -> None:
 
 
 def initialize_database():
-    Base.metadata.create_all(bind=engine)
-    run_safe_column_migrations(engine, ("shops",))
-    ensure_host_account()
     run_safe_migrations(engine)
+    ensure_host_account()
 
 
 def add_default_categories(db: Session, shop_id: int) -> None:
@@ -442,6 +453,54 @@ def get_host_overview(
     )
 
 
+@app.get("/api/host/storage", response_model=HostStorageResponse)
+def get_host_storage(
+    _host: ShopAccount = Depends(require_host),
+    db: Session = Depends(get_db),
+):
+    database_name = engine.dialect.name
+    if database_name == "postgresql":
+        database_size = int(
+            db.execute(text("SELECT pg_database_size(current_database())")).scalar_one()
+        )
+        table_storage = {
+            row["table_name"]: {
+                "size_bytes": int(row["size_bytes"]),
+                "dead_tuples": int(row["dead_tuples"]),
+            }
+            for row in db.execute(text(POSTGRES_TABLE_STORAGE_QUERY)).mappings()
+        }
+    elif database_name == "sqlite":
+        database_list = db.execute(text("PRAGMA database_list")).first()
+        database_path = database_list[2] if database_list else ""
+        database_size = os.path.getsize(database_path) if database_path else 0
+        table_storage = {}
+    else:
+        raise HTTPException(status_code=503, detail="Storage monitoring is unsupported for this database.")
+
+    tables = []
+    for table in Base.metadata.sorted_tables:
+        row_count = int(db.execute(select(func.count()).select_from(table)).scalar_one())
+        storage = table_storage.get(table.name, {})
+        tables.append(
+            {
+                "table_name": table.name,
+                "row_count": row_count,
+                "size_bytes": storage.get("size_bytes"),
+                "dead_tuples": storage.get("dead_tuples", 0),
+            }
+        )
+
+    return HostStorageResponse(
+        database="postgresql" if database_name == "postgresql" else "sqlite",
+        database_size_bytes=database_size,
+        database_size_mb=round(database_size / (1024 * 1024), 2),
+        quota_bytes=NEON_FREE_QUOTA_BYTES,
+        quota_percent=round(database_size / NEON_FREE_QUOTA_BYTES * 100, 2),
+        tables=tables,
+    )
+
+
 @app.delete("/api/host/shops/{shop_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_shop_as_host(
     shop_id: int,
@@ -554,13 +613,6 @@ def next_bill_number(db: Session, shop_id: int) -> str:
         if match:
             highest = max(highest, int(match.group(1)))
     return f"BILL-{highest + 1}"
-
-
-def bill_timestamp(bill: Bill) -> float:
-    created_at = datetime.fromisoformat(bill.created_at)
-    if created_at.tzinfo is None:
-        created_at = created_at.replace(tzinfo=timezone.utc)
-    return created_at.timestamp()
 
 
 @app.get("/api/stock", response_model=List[StockResponse])
@@ -789,17 +841,65 @@ def delete_worker(
 
 @app.get("/api/bills", response_model=List[BillResponse])
 def list_bills(
+    days: int | None = Query(default=None, ge=1, le=3650),
+    start_date: str | None = Query(default=None),
+    end_date: str | None = Query(default=None),
+    limit: int = Query(default=500, ge=1, le=1000),
+    offset: int = Query(default=0, ge=0),
     current_shop: ShopAccount = Depends(get_current_shop),
     db: Session = Depends(get_db),
 ):
+    if days is not None and (start_date is not None or end_date is not None):
+        raise HTTPException(
+            status_code=422,
+            detail="Use either days or a start_date/end_date range, not both.",
+        )
+    if (start_date is None) != (end_date is None):
+        raise HTTPException(
+            status_code=422,
+            detail="start_date and end_date must be provided together.",
+        )
+
+    query = db.query(Bill).filter(Bill.shop_id == current_shop.id)
+    if days is not None:
+        cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+        query = query.filter(Bill.created_at >= cutoff.isoformat())
+    elif start_date is not None and end_date is not None:
+        start_bound = parse_bill_date_bound(start_date, is_end=False)
+        end_bound = parse_bill_date_bound(end_date, is_end=True)
+        if start_bound >= end_bound:
+            raise HTTPException(status_code=422, detail="end_date must be later than start_date.")
+        query = query.filter(
+            Bill.created_at >= start_bound.isoformat(),
+            Bill.created_at < end_bound.isoformat(),
+        )
+
     bills = (
-        db.query(Bill)
-        .filter(Bill.shop_id == current_shop.id)
-        .options(selectinload(Bill.items))
+        query.options(selectinload(Bill.items))
+        .order_by(Bill.created_at.desc(), Bill.id.desc())
+        .offset(offset)
+        .limit(limit)
         .all()
     )
-    bills.sort(key=bill_timestamp, reverse=True)
     return [serialize_bill(bill) for bill in bills]
+
+
+def parse_bill_date_bound(value: str, *, is_end: bool) -> datetime:
+    try:
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+            parsed_date = date.fromisoformat(value)
+            bound = datetime.combine(parsed_date, datetime_time.min, tzinfo=timezone.utc)
+            return bound + timedelta(days=1) if is_end else bound
+        normalized = value[:-1] + "+00:00" if value.endswith("Z") else value
+        bound = datetime.fromisoformat(normalized)
+        if bound.tzinfo is None:
+            return bound.replace(tzinfo=timezone.utc)
+        return bound.astimezone(timezone.utc)
+    except (OverflowError, ValueError) as error:
+        raise HTTPException(
+            status_code=422,
+            detail="Dates must be ISO dates or ISO timestamps.",
+        ) from error
 
 
 @app.post("/api/bills", response_model=BillResponse, status_code=status.HTTP_201_CREATED)
@@ -899,11 +999,40 @@ def create_bill(
     "/api/backup/restore",
     response_model=BackupRestoreResponse,
 )
-def restore_database_backup(
-    payload: BackupRestoreRequest,
+async def restore_database_backup(
+    request: Request,
     current_shop: ShopAccount = Depends(get_current_shop),
     db: Session = Depends(get_db),
 ):
+    content_length = request.headers.get("content-length")
+    if content_length is not None:
+        try:
+            if int(content_length) > MAX_BACKUP_BYTES:
+                raise HTTPException(
+                    status_code=413,
+                    detail="Backup file exceeds the 10 MB upload limit.",
+                )
+        except ValueError as error:
+            raise HTTPException(status_code=400, detail="Invalid Content-Length header.") from error
+
+    raw_body = bytearray()
+    async for chunk in request.stream():
+        if len(raw_body) + len(chunk) > MAX_BACKUP_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail="Backup file exceeds the 10 MB upload limit.",
+            )
+        raw_body.extend(chunk)
+    try:
+        payload = BackupRestoreRequest.model_validate_json(bytes(raw_body))
+    except (ValidationError, ValueError) as error:
+        raise HTTPException(
+            status_code=422,
+            detail="Backup payload must be valid JSON with the required data structure.",
+        ) from error
+    finally:
+        raw_body.clear()
+
     restored_workers = 0
     restored_stock_items = 0
     restored_bills = 0
@@ -1079,6 +1208,7 @@ def restore_database_backup(
             )
             restored_bill_items += 1
         db.commit()
+        del payload
     except HTTPException:
         db.rollback()
         raise

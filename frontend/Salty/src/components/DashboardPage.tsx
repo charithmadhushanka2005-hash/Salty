@@ -377,6 +377,16 @@ export default function DashboardPage({
   const [selectedMonth, setSelectedMonth] = useState(() => localMonthKey(initialDate))
   const [selectedYear, setSelectedYear] = useState(() => String(initialDate.getFullYear()))
   const [selectedBill, setSelectedBill] = useState<Bill | null>(null)
+  const [dashboardBills, setDashboardBills] = useState<Bill[]>(bills)
+  const [loadedBillRange, setLoadedBillRange] = useState<{
+    key: string
+    recentBills: Bill[]
+  } | null>(null)
+  const [periodBillsError, setPeriodBillsError] = useState<{
+    key: string
+    recentBills: Bill[]
+    message: string
+  } | null>(null)
   const [backupMessage, setBackupMessage] = useState('')
   const [downloadingPdf, setDownloadingPdf] = useState(false)
   const [restoringBackup, setRestoringBackup] = useState(false)
@@ -411,8 +421,46 @@ export default function DashboardPage({
     const start = new Date(range.start.getFullYear() - 1, 0, 1)
     return { start, end: range.start }
   }, [perspective, range])
-  const periodBills = useMemo(() => billsInRange(bills, range), [bills, range])
-  const previousBills = useMemo(() => billsInRange(bills, previousRange), [bills, previousRange])
+  const periodBillQueryKey = `${previousRange.start.toISOString()}|${range.end.toISOString()}`
+  useEffect(() => {
+    const controller = new AbortController()
+    api.getAllBills({
+      startDate: previousRange.start.toISOString(),
+      endDate: range.end.toISOString(),
+      signal: controller.signal,
+    })
+      .then((nextBills) => {
+        if (controller.signal.aborted) return
+        setDashboardBills(nextBills)
+        setLoadedBillRange({ key: periodBillQueryKey, recentBills: bills })
+      })
+      .catch((error: unknown) => {
+        if (!controller.signal.aborted) {
+          setPeriodBillsError({
+            key: periodBillQueryKey,
+            recentBills: bills,
+            message: error instanceof Error ? error.message : 'Could not load bills for this period.',
+          })
+        }
+      })
+    return () => controller.abort()
+  }, [bills, periodBillQueryKey, previousRange, range])
+
+  const periodRangeLoaded =
+    loadedBillRange?.key === periodBillQueryKey && loadedBillRange.recentBills === bills
+  const periodBillsErrorMessage =
+    periodBillsError?.key === periodBillQueryKey && periodBillsError.recentBills === bills
+      ? periodBillsError.message
+      : ''
+  const loadingPeriodBills = !periodRangeLoaded && !periodBillsErrorMessage
+  const periodBills = useMemo(
+    () => periodRangeLoaded ? billsInRange(dashboardBills, range) : [],
+    [dashboardBills, periodRangeLoaded, range],
+  )
+  const previousBills = useMemo(
+    () => periodRangeLoaded ? billsInRange(dashboardBills, previousRange) : [],
+    [dashboardBills, periodRangeLoaded, previousRange],
+  )
   const totals = useMemo(() => totalsForBills(periodBills), [periodBills])
   const chartPoints = useMemo(
     () => makeChartPoints(periodBills, perspective, activeMonth, activeYear),
@@ -632,12 +680,13 @@ export default function DashboardPage({
     setDownloadingPdf(true)
     try {
       const { formatPdfMoney, generateBrandedPdf } = await import('../utils/pdfExport')
+      const fullBills = await api.getAllBills()
       const billsHandled = new Map(workers.map((worker) => [worker.id, 0]))
       const workersByName = new Map(
         workers.map((worker) => [worker.name.trim().toLowerCase(), worker]),
       )
       const workersById = new Map(workers.map((worker) => [worker.id, worker]))
-      for (const bill of bills) {
+      for (const bill of fullBills) {
         const idsInBill = new Set<string>()
         for (const item of bill.items) {
           const worker = item.workerId
@@ -655,9 +704,9 @@ export default function DashboardPage({
         0,
       )
       const totalUnits = stock.reduce((total, item) => total + item.quantity, 0)
-      const fullStoreTotals = totalsForBills(bills)
+      const fullStoreTotals = totalsForBills(fullBills)
       const latestSellingPrice = new Map<string, { timestamp: number; price: number }>()
-      for (const bill of bills) {
+      for (const bill of fullBills) {
         const timestamp = new Date(bill.createdAt).getTime()
         if (!Number.isFinite(timestamp)) continue
         for (const item of bill.items) {
@@ -678,7 +727,7 @@ export default function DashboardPage({
           { label: 'Stock Items', value: String(stock.length) },
           { label: 'Units in Stock', value: String(totalUnits) },
           { label: 'Inventory Value (at cost)', value: formatPdfMoney(inventoryValue) },
-          { label: 'Sales Bills', value: String(bills.length) },
+          { label: 'Sales Bills', value: String(fullBills.length) },
           { label: 'Total Income', value: formatPdfMoney(fullStoreTotals.income) },
           { label: 'Bank Commission', value: formatPdfMoney(fullStoreTotals.bankCommission) },
           { label: 'Net Profit', value: formatPdfMoney(fullStoreTotals.profit) },
@@ -739,7 +788,7 @@ export default function DashboardPage({
               { key: 'commission', header: 'Bank Commission (LKR)', align: 'right' },
               { key: 'netProfit', header: 'Net Profit (LKR)', align: 'right' },
             ],
-            rows: [...bills]
+            rows: [...fullBills]
               .sort((first, second) => first.createdAt.localeCompare(second.createdAt))
               .map((bill) => {
                 const billCost = bill.items.reduce(
@@ -887,6 +936,8 @@ export default function DashboardPage({
       </section>
 
       <div className="dashboard-context"><span className="context-dot" /> Showing results for <strong>{selectedPeriodLabel}</strong></div>
+      {loadingPeriodBills && <p className="status-message" role="status">Loading bills for this date range...</p>}
+      {periodBillsErrorMessage && <p className="form-error" role="alert">{periodBillsErrorMessage}</p>}
       {hasEstimatedCosts && (
         <p className="legacy-cost-warning" role="status">
           Some bills predate cost tracking. Their net profit uses the current item cost where available, so treat those figures as estimates.

@@ -10,6 +10,8 @@ node_modules/
 **/node_modules/
 __pycache__/
 **/__pycache__/
+.pytest_cache/
+**/.pytest_cache/
 *.pyc
 *.pyo
 *.pyd
@@ -32,3 +34,7 @@ dist/
 backend/verify_api.py
 backend/requirements-test.txt
 backend/reset_for_launch.py
+verify_*.py
+**/verify_*.py
+test_*.py
+**/test_*.py

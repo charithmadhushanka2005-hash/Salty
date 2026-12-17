@@ -49,6 +49,38 @@ SAFE_COLUMN_MIGRATIONS: Sequence[Tuple[str, str, str, str]] = (
         "REAL DEFAULT 0.0",
     ),
 )
+DEFAULT_CATEGORY_MISSING_SQL = """
+    SELECT EXISTS (
+        SELECT 1 FROM shops
+        WHERE NOT EXISTS (
+            SELECT 1 FROM shop_categories
+            WHERE shop_categories.shop_id = shops.id
+              AND (
+                LOWER(shop_categories.name) = LOWER(CAST(:chk_name AS TEXT))
+                OR LOWER(shop_categories.code_prefix) = LOWER(CAST(:chk_prefix AS TEXT))
+              )
+        )
+    )
+"""
+DEFAULT_CATEGORY_SEED_SQL = """
+    INSERT INTO shop_categories (shop_id, name, code_prefix, is_default, created_at)
+    SELECT
+        shops.id,
+        CAST(:ins_name AS VARCHAR(60)),
+        CAST(:ins_prefix AS VARCHAR(2)),
+        :is_default,
+        CAST(:created_at AS VARCHAR(50))
+    FROM shops
+    WHERE NOT EXISTS (
+        SELECT 1 FROM shop_categories
+        WHERE shop_categories.shop_id = shops.id
+          AND (
+            LOWER(shop_categories.name) = LOWER(CAST(:chk_name AS TEXT))
+            OR LOWER(shop_categories.code_prefix) = LOWER(CAST(:chk_prefix AS TEXT))
+          )
+    )
+    ON CONFLICT DO NOTHING
+"""
 
 
 def normalize_database_url(url: str) -> str:
@@ -363,10 +395,11 @@ def _migrate_postgresql(target_engine) -> None:
             )
 
         indexes = {
-            index["name"] for index in inspect(target_engine).get_indexes(table_name)
+            index["name"]: index
+            for index in inspect(target_engine).get_indexes(table_name)
         }
         shop_index = f"ix_{table_name}_shop_id"
-        if shop_index not in indexes:
+        if table_name == "workers" and shop_index not in indexes:
             _execute_autocommit_with_retry(
                 target_engine,
                 f'CREATE INDEX IF NOT EXISTS "{shop_index}" '
@@ -401,14 +434,9 @@ def _migrate_postgresql(target_engine) -> None:
             for index in inspect(target_engine).get_indexes(table_name)
         }
         old_index_info = indexes.get(old_index)
-        if old_index_info and old_index_info.get("unique"):
+        if old_index_info:
             _execute_autocommit_with_retry(
                 target_engine, f'DROP INDEX IF EXISTS "{old_index}"'
-            )
-            _execute_autocommit_with_retry(
-                target_engine,
-                f'CREATE INDEX IF NOT EXISTS "{old_index}" '
-                f'ON "{table_name}" ("{column_name}")',
             )
         unique_constraints = {
             constraint["name"]
@@ -554,6 +582,39 @@ def run_safe_column_migrations(
             _execute_autocommit_with_retry(target_engine, statement)
 
 
+def _remove_redundant_single_column_indexes(target_engine) -> None:
+    inspector = inspect(target_engine)
+    for table_name in inspector.get_table_names():
+        indexes = inspector.get_indexes(table_name)
+        unique_constraints = inspector.get_unique_constraints(table_name)
+        primary_key_columns = set(
+            inspector.get_pk_constraint(table_name).get("constrained_columns") or ()
+        )
+        composite_leading_columns = {
+            columns[0]
+            for columns in (
+                [index.get("column_names") or () for index in indexes]
+                + [constraint.get("column_names") or () for constraint in unique_constraints]
+            )
+            if len(columns) > 1
+        }
+
+        for index in indexes:
+            columns = index.get("column_names") or ()
+            if (
+                index.get("unique")
+                or len(columns) != 1
+                or columns[0] not in primary_key_columns | composite_leading_columns
+            ):
+                continue
+            index_name = index.get("name")
+            if index_name:
+                _execute_autocommit_with_retry(
+                    target_engine,
+                    f'DROP INDEX IF EXISTS "{index_name}"',
+                )
+
+
 def run_safe_migrations(target_engine) -> None:
     """Create missing tables and safely upgrade legacy single-shop data."""
     from models import Base
@@ -597,32 +658,24 @@ def run_safe_migrations(target_engine) -> None:
             )
 
     run_safe_column_migrations(target_engine)
+    _remove_redundant_single_column_indexes(target_engine)
 
     from models import DEFAULT_CATEGORIES
 
-    created_at = datetime.now(timezone.utc).isoformat()
     for name, code_prefix in DEFAULT_CATEGORIES:
+        missing_default = _execute_autocommit_with_retry(
+            target_engine,
+            DEFAULT_CATEGORY_MISSING_SQL,
+            {"chk_name": name, "chk_prefix": code_prefix},
+            fetch_scalar=True,
+        )
+        if not missing_default:
+            continue
+
+        created_at = datetime.now(timezone.utc).isoformat()
         _execute_autocommit_with_retry(
             target_engine,
-            """
-            INSERT INTO shop_categories (shop_id, name, code_prefix, is_default, created_at)
-            SELECT
-                shops.id,
-                CAST(:ins_name AS VARCHAR(60)),
-                CAST(:ins_prefix AS VARCHAR(2)),
-                :is_default,
-                CAST(:created_at AS VARCHAR(50))
-            FROM shops
-            WHERE NOT EXISTS (
-                SELECT 1 FROM shop_categories
-                WHERE shop_categories.shop_id = shops.id
-                  AND (
-                    LOWER(shop_categories.name) = LOWER(CAST(:chk_name AS TEXT))
-                    OR LOWER(shop_categories.code_prefix) = LOWER(CAST(:chk_prefix AS TEXT))
-                  )
-            )
-            ON CONFLICT DO NOTHING
-            """,
+            DEFAULT_CATEGORY_SEED_SQL,
             {
                 "ins_name": name,
                 "ins_prefix": code_prefix,

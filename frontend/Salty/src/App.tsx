@@ -31,6 +31,7 @@ function App() {
   const [workers, setWorkers] = useState<Worker[]>([])
   const [bills, setBills] = useState<Bill[]>([])
   const [hostOverview, setHostOverview] = useState<HostOverview | null>(null)
+  const [hostStorage, setHostStorage] = useState<api.HostStorage | null>(null)
   const [health, setHealth] = useState<api.HealthStatus | null>(null)
   const [loading, setLoading] = useState(() => Boolean(api.getStoredAuthToken()))
   const [apiError, setApiError] = useState('')
@@ -47,6 +48,7 @@ function App() {
     setWorkers([])
     setBills([])
     setHostOverview(null)
+    setHostStorage(null)
     setHealth(null)
     setApiError('')
     setPage('Selling Page')
@@ -58,6 +60,19 @@ function App() {
   useEffect(() => api.subscribeConnectionStatus(setConnectionStatus), [])
   useEffect(() => api.subscribeUnauthorized(handleLogout), [handleLogout])
   useEffect(() => {
+    const validateSession = () => {
+      if (document.visibilityState === 'visible' && !api.getStoredAuthToken() && currentUser) {
+        handleLogout()
+      }
+    }
+    window.addEventListener('focus', validateSession)
+    document.addEventListener('visibilitychange', validateSession)
+    return () => {
+      window.removeEventListener('focus', validateSession)
+      document.removeEventListener('visibilitychange', validateSession)
+    }
+  }, [currentUser, handleLogout])
+  useEffect(() => {
     apiErrorRef.current = apiError
   }, [apiError])
 
@@ -67,6 +82,7 @@ function App() {
     setWorkers([])
     setBills([])
     setHostOverview(null)
+    setHostStorage(null)
     setHealth(null)
     setApiError('')
     setPage('Selling Page')
@@ -75,25 +91,48 @@ function App() {
     setCurrentUser(auth.user)
   }, [])
 
+  useEffect(() => {
+    const sessionToken = api.getStoredAuthToken()
+    const handleStorageChange = (event: StorageEvent) => {
+      if (event.key !== null && event.key !== api.AUTH_TOKEN_STORAGE_KEY) return
+      const latestToken = api.getStoredAuthToken()
+      if (latestToken === sessionToken) return
+      const latestUser = latestToken ? api.getStoredAuthUser() : null
+      if (latestToken && latestUser) {
+        handleAuthenticated({
+          access_token: latestToken,
+          token_type: 'bearer',
+          user: latestUser,
+        })
+      } else {
+        handleLogout()
+      }
+    }
+    window.addEventListener('storage', handleStorageChange)
+    return () => window.removeEventListener('storage', handleStorageChange)
+  }, [currentUser, handleAuthenticated, handleLogout])
+
   const refreshData = useCallback(async () => {
     const sessionToken = api.getStoredAuthToken()
     if (!currentUser || !sessionToken) return
     setSyncing(true)
     try {
       if (currentUser.role === 'host') {
-        const [nextOverview, nextHealth] = await Promise.all([
+        const [nextOverview, nextHealth, nextStorage] = await Promise.all([
           api.fetchHostOverview(),
           api.getHealth(),
+          api.getHostStorage(),
         ])
         if (api.getStoredAuthToken() !== sessionToken) return
         setHostOverview(nextOverview)
+        setHostStorage(nextStorage)
         setHealth(nextHealth)
       } else {
         const [nextStock, nextCategories, nextWorkers, nextBills, nextHealth] = await Promise.all([
           api.getStock(),
           api.fetchCategories(),
           api.getWorkers(),
-          api.getBills(),
+          api.getAllBills({ days: 10 }),
           api.getHealth(),
         ])
         if (api.getStoredAuthToken() !== sessionToken) return
@@ -159,11 +198,17 @@ function App() {
     }
 
     if (userRole === 'host') {
-      Promise.all([api.fetchCurrentUser(), api.fetchHostOverview(), api.getHealth()])
-        .then(([verifiedUser, nextOverview, nextHealth]) => {
+      Promise.all([
+        api.fetchCurrentUser(),
+        api.fetchHostOverview(),
+        api.getHealth(),
+        api.getHostStorage(),
+      ])
+        .then(([verifiedUser, nextOverview, nextHealth, nextStorage]) => {
           if (!active || api.getStoredAuthToken() !== sessionToken) return
           setCurrentUser(verifiedUser)
           setHostOverview(nextOverview)
+          setHostStorage(nextStorage)
           setHealth(nextHealth)
           setApiError('')
         })
@@ -181,7 +226,7 @@ function App() {
         api.getStock(),
         api.fetchCategories(),
         api.getWorkers(),
-        api.getBills(),
+        api.getAllBills({ days: 10 }),
         api.getHealth(),
       ])
         .then(([verifiedUser, nextStock, nextCategories, nextWorkers, nextBills, nextHealth]) => {
@@ -393,6 +438,7 @@ function App() {
               <HostPortalPage
                 user={currentUser}
                 overview={hostOverview}
+                storage={hostStorage}
                 onRefresh={refreshData}
                 onLogout={handleLogout}
                 onShopDeleted={handleShopDeleted}
@@ -401,6 +447,7 @@ function App() {
               <>
                 {page === 'Selling Page' && (
                   <SellingPage
+                    key={currentUser.id}
                     shopName={currentUser.shop_name}
                     ownerName={currentUser.owner_name}
                     shopPhoneNumber={currentUser.phone_number}
@@ -414,6 +461,7 @@ function App() {
                 )}
                 {page === 'Stock Quantity' && (
                   <StockQuantityPage
+                    key={currentUser.id}
                     shopName={currentUser.shop_name}
                     ownerName={currentUser.owner_name}
                     shopPhoneNumber={currentUser.phone_number}
@@ -425,6 +473,7 @@ function App() {
                 )}
                 {page === 'Dashboard' && (
                   <DashboardPage
+                    key={currentUser.id}
                     shopName={currentUser.shop_name}
                     ownerName={currentUser.owner_name}
                     shopPhoneNumber={currentUser.phone_number}
@@ -443,11 +492,11 @@ function App() {
                 )}
                 {page === 'Workers Information' && (
                   <WorkersPage
+                    key={currentUser.id}
                     shopName={currentUser.shop_name}
                     ownerName={currentUser.owner_name}
                     shopPhoneNumber={currentUser.phone_number}
                     workers={workers}
-                    bills={bills}
                     onAddWorker={addWorker}
                     onEditWorker={editWorker}
                     onDeleteWorker={deleteWorker}

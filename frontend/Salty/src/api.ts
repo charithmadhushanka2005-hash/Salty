@@ -20,6 +20,7 @@ export const WAKE_UP_STATUS_MESSAGE =
   'Waking up server (usually takes 30–50 seconds)...'
 export const AUTH_TOKEN_STORAGE_KEY = 'salty_auth_token'
 export const AUTH_USER_STORAGE_KEY = 'salty_auth_user'
+const MAX_BACKUP_BYTES = 10 * 1024 * 1024
 
 const MAX_RETRIES = 5
 const RETRY_DELAYS_MS = [2000, 4000, 6000, 8000, 10000]
@@ -38,20 +39,71 @@ let currentStatus = ''
 let connectionProblem = false
 
 export function getStoredAuthToken(): string | null {
+  let token: string | null
   try {
-    return window.localStorage.getItem(AUTH_TOKEN_STORAGE_KEY)
+    token = window.localStorage.getItem(AUTH_TOKEN_STORAGE_KEY)
   } catch {
     return null
   }
+  if (!token) return null
+  if (!hasValidTokenExpiry(token)) {
+    clearAuthSession()
+    return null
+  }
+  return token
 }
 
 export function getStoredAuthUser(): AuthUser | null {
   try {
+    const token = window.localStorage.getItem(AUTH_TOKEN_STORAGE_KEY)
+    if (!token || !hasValidTokenExpiry(token)) {
+      clearAuthSession()
+      return null
+    }
     const raw = window.localStorage.getItem(AUTH_USER_STORAGE_KEY)
-    if (!raw) return null
-    return JSON.parse(raw) as AuthUser
+    if (!raw) {
+      clearAuthSession()
+      return null
+    }
+    const user: unknown = JSON.parse(raw)
+    if (
+      !user ||
+      typeof user !== 'object' ||
+      !('id' in user) ||
+      typeof user.id !== 'number' ||
+      !('shop_name' in user) ||
+      typeof user.shop_name !== 'string' ||
+      !('owner_name' in user) ||
+      typeof user.owner_name !== 'string' ||
+      !('phone_number' in user) ||
+      typeof user.phone_number !== 'string' ||
+      !('role' in user) ||
+      typeof user.role !== 'string' ||
+      !('card_commission_rate' in user) ||
+      typeof user.card_commission_rate !== 'number'
+    ) {
+      clearAuthSession()
+      return null
+    }
+    return user as AuthUser
   } catch {
+    clearAuthSession()
     return null
+  }
+}
+
+function hasValidTokenExpiry(token: string): boolean {
+  const segments = token.split('.')
+  if (segments.length !== 3 || !segments[1]) return false
+  try {
+    const base64 = segments[1].replace(/-/g, '+').replace(/_/g, '/')
+    const decoded = window.atob(base64.padEnd(Math.ceil(base64.length / 4) * 4, '='))
+    const bytes = Uint8Array.from(decoded, (character) => character.charCodeAt(0))
+    const payload: unknown = JSON.parse(new TextDecoder().decode(bytes))
+    if (!payload || typeof payload !== 'object' || !('exp' in payload)) return false
+    return typeof payload.exp === 'number' && payload.exp * 1000 > Date.now()
+  } catch {
+    return false
   }
 }
 
@@ -265,8 +317,8 @@ async function fetchApiResponse(path: string, init?: RequestInit): Promise<Respo
       publishStatus()
       if (
         response.status === 401 &&
-        sessionToken &&
-        getStoredAuthToken() === sessionToken
+        path !== '/auth/login' &&
+        (!sessionToken || getStoredAuthToken() === sessionToken)
       ) notifyUnauthorized()
       return response
     }
@@ -412,9 +464,40 @@ export async function removeWorker(id: string): Promise<void> {
   await apiFetch<void>(`/workers/${id}`, { method: 'DELETE' })
 }
 
-export async function getBills(): Promise<Bill[]> {
-  const bills = await apiFetch<ApiBill[]>('/bills')
+export interface BillsQuery {
+  days?: number
+  startDate?: string
+  endDate?: string
+  limit?: number
+  offset?: number
+  signal?: AbortSignal
+}
+
+export async function getBills(query: BillsQuery = {}): Promise<Bill[]> {
+  const params = new URLSearchParams()
+  if (query.days !== undefined) params.set('days', String(query.days))
+  if (query.startDate) params.set('start_date', query.startDate)
+  if (query.endDate) params.set('end_date', query.endDate)
+  if (query.limit !== undefined) params.set('limit', String(query.limit))
+  if (query.offset !== undefined) params.set('offset', String(query.offset))
+  const queryString = params.toString()
+  const suffix = queryString ? `?${queryString}` : ''
+  const bills = await apiFetch<ApiBill[]>(`/bills${suffix}`, {
+    signal: query.signal,
+  })
   return bills.map(mapBill)
+}
+
+export async function getAllBills(query: Omit<BillsQuery, 'limit' | 'offset'> = {}): Promise<Bill[]> {
+  const pageSize = 1000
+  const allBills: Bill[] = []
+  let offset = 0
+  while (true) {
+    const page = await getBills({ ...query, limit: pageSize, offset })
+    allBills.push(...page)
+    if (page.length < pageSize) return allBills
+    offset += page.length
+  }
 }
 
 export async function createBill(
@@ -486,6 +569,26 @@ export async function getHostOverview(): Promise<HostOverview> {
   return apiFetch<HostOverview>('/host/overview')
 }
 
+export interface HostStorageTable {
+  table_name: string
+  row_count: number
+  size_bytes: number | null
+  dead_tuples: number
+}
+
+export interface HostStorage {
+  database: 'postgresql' | 'sqlite'
+  database_size_bytes: number
+  database_size_mb: number
+  quota_bytes: number
+  quota_percent: number
+  tables: HostStorageTable[]
+}
+
+export async function getHostStorage(): Promise<HostStorage> {
+  return apiFetch<HostStorage>('/host/storage')
+}
+
 export async function fetchHostOverview(): Promise<HostOverview> {
   return getHostOverview()
 }
@@ -499,6 +602,9 @@ export async function getHealth(): Promise<HealthStatus> {
 }
 
 export async function restoreDatabaseBackup(file: File): Promise<BackupRestoreSummary> {
+  if (file.size > MAX_BACKUP_BYTES) {
+    throw new Error('Backup file exceeds the 10 MB upload limit.')
+  }
   let contents: string
   try {
     contents = await file.text()
@@ -506,18 +612,8 @@ export async function restoreDatabaseBackup(file: File): Promise<BackupRestoreSu
     throw new Error('Could not read the selected backup file.')
   }
 
-  let backup: unknown
-  try {
-    backup = JSON.parse(contents) as unknown
-  } catch {
-    throw new Error('The selected file is not valid JSON.')
-  }
-  if (!backup || typeof backup !== 'object' || Array.isArray(backup)) {
-    throw new Error('The selected file does not contain a valid backup object.')
-  }
-
   return apiFetch<BackupRestoreSummary>('/backup/restore', {
     method: 'POST',
-    body: JSON.stringify(backup),
+    body: contents,
   })
 }

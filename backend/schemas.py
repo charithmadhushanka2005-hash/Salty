@@ -170,6 +170,22 @@ class HostOverviewResponse(BaseModel):
     shops: List[HostShopSummary]
 
 
+class HostStorageTableResponse(BaseModel):
+    table_name: str
+    row_count: int
+    size_bytes: Optional[int] = None
+    dead_tuples: int = 0
+
+
+class HostStorageResponse(BaseModel):
+    database: Literal["postgresql", "sqlite"]
+    database_size_bytes: int
+    database_size_mb: float
+    quota_bytes: int
+    quota_percent: float
+    tables: List[HostStorageTableResponse]
+
+
 class BackupStockItem(BaseModel):
     id: int = Field(gt=0)
     code: str = Field(min_length=1, max_length=50)

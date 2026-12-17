@@ -5,6 +5,7 @@ import type { AuthUser, HostOverview, HostShopSummary } from '../types'
 interface HostPortalPageProps {
   user: AuthUser
   overview: HostOverview | null
+  storage: api.HostStorage | null
   onRefresh: () => Promise<void>
   onLogout: () => void
   onShopDeleted: (shopId: number) => void
@@ -23,6 +24,7 @@ function formatCreatedDate(value: string) {
 export default function HostPortalPage({
   user,
   overview,
+  storage,
   onRefresh,
   onLogout,
   onShopDeleted,
@@ -61,6 +63,15 @@ export default function HostPortalPage({
       await api.deleteShopAsHost(selectedShop.id)
       onShopDeleted(selectedShop.id)
       setSelectedShop(null)
+      try {
+        await onRefresh()
+      } catch (refreshError) {
+        setError(
+          `Shop deleted, but the storage monitor could not refresh: ${
+            refreshError instanceof Error ? refreshError.message : 'unknown error'
+          }`,
+        )
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not delete this shop.')
     } finally {
@@ -109,6 +120,71 @@ export default function HostPortalPage({
           <strong>{overview?.total_stock_items ?? 0}</strong>
         </div>
       </div>
+
+      <section className="panel host-storage-panel" aria-labelledby="host-storage-title">
+        <div className="host-storage-heading">
+          <div>
+            <p className="eyebrow">DATABASE STORAGE</p>
+            <h2 id="host-storage-title">Database Storage</h2>
+          </div>
+          {storage && (
+            <span className="host-storage-engine">
+              {storage.database === 'postgresql' ? 'PostgreSQL' : 'SQLite'}
+            </span>
+          )}
+        </div>
+        {storage ? (
+          <>
+            <div className="host-storage-usage">
+              <strong>
+                {storage.database_size_mb.toLocaleString(undefined, { maximumFractionDigits: 2 })} MB
+                <span> / 1,024 MB</span>
+              </strong>
+              <span>{storage.quota_percent.toLocaleString(undefined, { maximumFractionDigits: 2 })}% used</span>
+            </div>
+            <div
+              className="host-storage-progress"
+              role="progressbar"
+              aria-label="Database storage used"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={Math.min(100, storage.quota_percent)}
+            >
+              <span style={{ width: `${Math.min(100, storage.quota_percent)}%` }} />
+            </div>
+            <div className="table-scroll">
+              <table className="data-table host-storage-table">
+                <thead>
+                  <tr>
+                    <th>TABLE</th>
+                    <th>ROWS</th>
+                    <th>SIZE</th>
+                    <th>DEAD TUPLES</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {storage.tables.map((table) => (
+                    <tr key={table.table_name}>
+                      <td><code>{table.table_name}</code></td>
+                      <td>{table.row_count.toLocaleString()}</td>
+                      <td>
+                        {table.size_bytes === null
+                          ? '—'
+                          : `${(table.size_bytes / (1024 * 1024)).toLocaleString(undefined, { maximumFractionDigits: 2 })} MB`}
+                      </td>
+                      <td>{table.dead_tuples.toLocaleString()}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
+        ) : (
+          <p className="status-message" role="status">
+            Storage metrics are unavailable. Use Refresh to try again.
+          </p>
+        )}
+      </section>
 
       <section className="panel host-shops-panel">
         <div className="stock-toolbar host-shop-toolbar">
@@ -201,7 +277,8 @@ export default function HostPortalPage({
             <h2 id="delete-shop-title">Permanently delete {selectedShop.shop_name}?</h2>
             <p>
               Deleting <strong>{selectedShop.shop_name}</strong> will permanently delete the
-              shop account and all its stock items, workers, and sales bills from the database.
+              shop account and all its stock items, categories, workers, bills, and bill items
+              from the database.
               This action cannot be undone.
             </p>
             {error && <p className="form-error" role="alert">{error}</p>}

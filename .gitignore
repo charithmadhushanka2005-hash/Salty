@@ -3,6 +3,8 @@ venv/
 node_modules/
 __pycache__/
 *.py[cod]
+.pytest_cache/
+**/.pytest_cache/
 
 .env
 .env.*
@@ -31,6 +33,11 @@ dist/
 # Package-manager logs
 logs/
 *.log
+verify_*.py
+**/verify_*.py
+test_*.py
+**/test_*.py
+backend/reset_for_launch.py
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
