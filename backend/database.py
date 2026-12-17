@@ -606,21 +606,28 @@ def run_safe_migrations(target_engine) -> None:
             target_engine,
             """
             INSERT INTO shop_categories (shop_id, name, code_prefix, is_default, created_at)
-            SELECT shops.id, :name, :code_prefix, :is_default, :created_at
+            SELECT
+                shops.id,
+                CAST(:ins_name AS VARCHAR(60)),
+                CAST(:ins_prefix AS VARCHAR(2)),
+                :is_default,
+                CAST(:created_at AS VARCHAR(50))
             FROM shops
             WHERE NOT EXISTS (
                 SELECT 1 FROM shop_categories
                 WHERE shop_categories.shop_id = shops.id
                   AND (
-                    shop_categories.name = :name
-                    OR shop_categories.code_prefix = :code_prefix
+                    LOWER(shop_categories.name) = LOWER(CAST(:chk_name AS TEXT))
+                    OR LOWER(shop_categories.code_prefix) = LOWER(CAST(:chk_prefix AS TEXT))
                   )
             )
             ON CONFLICT DO NOTHING
             """,
             {
-                "name": name,
-                "code_prefix": code_prefix,
+                "ins_name": name,
+                "ins_prefix": code_prefix,
+                "chk_name": name,
+                "chk_prefix": code_prefix,
                 "is_default": True,
                 "created_at": created_at,
             },
