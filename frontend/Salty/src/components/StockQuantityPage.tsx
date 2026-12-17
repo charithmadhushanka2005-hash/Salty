@@ -125,45 +125,14 @@ export default function StockQuantityPage({
 
   async function downloadStockPdf() {
     try {
-      const { formatPdfMoney, generateBrandedPdf } = await import('../utils/pdfExport')
-      const totalUnits = items.reduce((total, item) => total + item.quantity, 0)
-      const inventoryValue = items.reduce(
-        (total, item) => total + item.quantity * item.buyingPrice,
-        0,
-      )
-      generateBrandedPdf({
+      const { generateStockInventoryPdf } = await import('../utils/pdfExport')
+      generateStockInventoryPdf({
         shopName,
         ownerName,
         shopPhoneNumber,
-        reportTitle: 'Stock Inventory',
         filename: `${shopName}-Stock-Inventory-${localDateKey(new Date())}`,
-        summaryCards: [
-          { label: 'Total Items', value: String(items.length) },
-          { label: 'Total Units', value: String(totalUnits) },
-          { label: 'Inventory Value (at cost)', value: formatPdfMoney(inventoryValue) },
-        ],
+        items,
         categories,
-        sections: [{
-          title: 'Complete Stock Inventory',
-          columns: [
-            { key: 'code', header: 'Code' },
-            { key: 'name', header: 'Item Name' },
-            { key: 'category', header: 'Category' },
-            { key: 'quantity', header: 'Qty', align: 'right' },
-            { key: 'buyingPrice', header: 'Buying Price (LKR)', align: 'right' },
-            { key: 'totalValue', header: 'Total Value (LKR)', align: 'right' },
-          ],
-          rows: [...items]
-            .sort((first, second) => first.code.localeCompare(second.code))
-            .map((item) => ({
-              code: item.code,
-              name: item.name,
-              category: item.category,
-              quantity: item.quantity,
-              buyingPrice: formatPdfMoney(item.buyingPrice),
-              totalValue: formatPdfMoney(item.quantity * item.buyingPrice),
-            })),
-        }],
       })
       setPdfError('')
     } catch (error) {
