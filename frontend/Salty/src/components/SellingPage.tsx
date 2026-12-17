@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import BillReceipt from './BillReceipt'
 import type { Bill, PaymentMethod, ShopCategory, StockItem, Worker } from '../types'
 import * as api from '../api'
@@ -145,6 +145,12 @@ export default function SellingPage({
     [selectedDayBills],
   )
 
+  const closeCompletedReceipt = useCallback(() => {
+    setCompletedBill(null)
+    setCompletedCustomerPhone('')
+    setReportError('')
+  }, [])
+
   useEffect(() => {
     const refreshToday = () => {
       const nextToday = localDateKey(new Date())
@@ -157,6 +163,28 @@ export default function SellingPage({
       window.removeEventListener('focus', refreshToday)
     }
   }, [])
+
+  useEffect(() => {
+    if (!completedBill) return
+
+    const bodyOverflow = document.body.style.overflow
+    const documentOverflow = document.documentElement.style.overflow
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        closeCompletedReceipt()
+      }
+    }
+
+    document.body.style.overflow = 'hidden'
+    document.documentElement.style.overflow = 'hidden'
+    window.addEventListener('keydown', closeOnEscape)
+    return () => {
+      document.body.style.overflow = bodyOverflow
+      document.documentElement.style.overflow = documentOverflow
+      window.removeEventListener('keydown', closeOnEscape)
+    }
+  }, [completedBill, closeCompletedReceipt])
 
   useEffect(() => {
     const previousDate = previousToday.current
@@ -378,6 +406,15 @@ export default function SellingPage({
     }
   }
 
+  const completedBillWorkerNames = completedBill
+    ? [...new Set(
+      completedBill.items
+        .map((item) => item.workerName.trim())
+        .filter((workerName) => workerName && workerName.toLowerCase() !== 'unassigned'),
+    )]
+    : []
+  const completedBillDate = completedBill ? new Date(completedBill.createdAt) : null
+
   return (
     <div className="page-content selling-page">
       <div className="page-heading">
@@ -393,60 +430,6 @@ export default function SellingPage({
         <p className="form-error" role="status">
           No active workers are available. Add a worker in Workers Information before generating a bill.
         </p>
-      )}
-
-      {completedBill && (
-        <section className="panel bill-completion-card" aria-labelledby="bill-completion-title">
-          <div className="bill-completion-heading">
-            <p className="eyebrow">BILL COMPLETED</p>
-            <h2 id="bill-completion-title">Bill Completed! Send bill to customer via WhatsApp or SMS?</h2>
-            <p>{completedBill.billNumber} · {formatMoney(completedBill.grandTotal)}</p>
-          </div>
-          <label className="completion-phone-label">
-            Customer Mobile Number
-            <input
-              type="tel"
-              autoComplete="tel"
-              maxLength={30}
-              placeholder="e.g. 077 123 4567"
-              value={completedCustomerPhone}
-              onChange={(event) => setCompletedCustomerPhone(event.target.value)}
-            />
-          </label>
-          <div className="bill-completion-actions">
-            <button
-              type="button"
-              className="button button-whatsapp"
-              onClick={() => openWhatsAppBill(completedBill, shopName, completedCustomerPhone)}
-            >
-              Send via WhatsApp
-            </button>
-            <button
-              type="button"
-              className="button button-sms"
-              onClick={() => openSmsBill(completedBill, shopName, completedCustomerPhone)}
-            >
-              Send via SMS
-            </button>
-            <button
-              type="button"
-              className="button button-secondary"
-              onClick={() => handleDownloadBillPdf(completedBill)}
-            >
-              Download Receipt PDF
-            </button>
-            <button
-              type="button"
-              className="button button-secondary"
-              onClick={() => {
-                setCompletedBill(null)
-                setCompletedCustomerPhone('')
-              }}
-            >
-              Start Next Bill
-            </button>
-          </div>
-        </section>
       )}
 
       <form className="sale-layout" onSubmit={generateBill} noValidate>
@@ -807,6 +790,145 @@ export default function SellingPage({
             setReceipt(null)
           }}
         />
+      )}
+
+      {completedBill && (
+        <div className="completed-bill-backdrop" role="presentation">
+          <section
+            className="completed-bill-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="completed-bill-title"
+          >
+            <header className="completed-bill-header">
+              <div className="completed-bill-header-main">
+                <span className="completed-bill-check" aria-hidden="true">✓</span>
+                <div className="completed-bill-heading">
+                  <h2 id="completed-bill-title">Bill Receipt</h2>
+                  <span className="completed-bill-number">{completedBill.billNumber}</span>
+                </div>
+              </div>
+              <button
+                type="button"
+                className="completed-bill-close"
+                aria-label="Close bill receipt"
+                onClick={closeCompletedReceipt}
+              >
+                ×
+              </button>
+            </header>
+
+            <div className="completed-bill-scroll">
+              <article className="completed-bill-paper">
+                <div className="completed-bill-shop">
+                  <h3>{shopName}</h3>
+                  <p>Owner: {ownerName}</p>
+                  <p>Shop Phone: {shopPhoneNumber}</p>
+                </div>
+
+                <div className="completed-bill-meta">
+                  <div><span>Bill Number</span><strong>{completedBill.billNumber}</strong></div>
+                  <div>
+                    <span>Date &amp; Time</span>
+                    <strong>
+                      {completedBillDate && Number.isFinite(completedBillDate.getTime())
+                        ? completedBillDate.toLocaleString('en-LK')
+                        : completedBill.createdAt}
+                    </strong>
+                  </div>
+                  {completedBillWorkerNames.length > 0 && (
+                    <div>
+                      <span>Served By</span>
+                      <strong>{completedBillWorkerNames.join(', ')}</strong>
+                    </div>
+                  )}
+                  <div>
+                    <span>Payment Method</span>
+                    <strong>
+                      <span className={`completed-payment-badge ${completedBill.paymentMethod}`}>
+                        {completedBill.paymentMethod.toUpperCase()}
+                      </span>
+                    </strong>
+                  </div>
+                </div>
+
+                <table className="completed-receipt-table">
+                  <thead>
+                    <tr>
+                      <th>Code</th>
+                      <th>Item</th>
+                      <th>Qty</th>
+                      <th>Unit Price</th>
+                      <th>Amount</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {completedBill.items.map((item, index) => (
+                      <tr key={`${item.code}-${index}`}>
+                        <td>{item.code}</td>
+                        <td>{item.name}</td>
+                        <td>{item.quantity}</td>
+                        <td>{formatMoney(item.sellingPrice)}</td>
+                        <td>{formatMoney(item.rowTotal)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+
+                <div className="completed-receipt-grand-total">
+                  <span>Grand Total (LKR)</span>
+                  <strong>{formatMoney(completedBill.grandTotal)}</strong>
+                </div>
+                <p className="completed-receipt-thanks">Thank you for shopping with us!</p>
+              </article>
+            </div>
+
+            <footer className="completed-bill-footer">
+              <label className="completed-bill-phone">
+                Customer Mobile Number
+                <input
+                  type="tel"
+                  autoComplete="tel"
+                  maxLength={30}
+                  placeholder="e.g. 077 123 4567"
+                  value={completedCustomerPhone}
+                  onChange={(event) => setCompletedCustomerPhone(event.target.value)}
+                />
+              </label>
+              {reportError && <p className="form-error" role="alert">{reportError}</p>}
+              <div className="completed-bill-actions">
+                <button
+                  type="button"
+                  className="button completed-action-sms"
+                  onClick={() => openSmsBill(completedBill, shopName, completedCustomerPhone)}
+                >
+                  Send via SMS
+                </button>
+                <button
+                  type="button"
+                  className="button completed-action-whatsapp"
+                  onClick={() => openWhatsAppBill(completedBill, shopName, completedCustomerPhone)}
+                >
+                  Send via WhatsApp
+                </button>
+                <button
+                  type="button"
+                  className="button completed-action-pdf"
+                  onClick={() => handleDownloadBillPdf(completedBill)}
+                >
+                  Download PDF
+                </button>
+                <button
+                  type="button"
+                  className="button completed-action-done"
+                  onClick={closeCompletedReceipt}
+                >
+                  Done
+                </button>
+              </div>
+            </footer>
+          </section>
+        </div>
       )}
     </div>
   )
