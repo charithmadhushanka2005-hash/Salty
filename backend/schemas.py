@@ -1,18 +1,8 @@
 from datetime import datetime
+import re
 from typing import List, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
-
-
-CATEGORIES = (
-    "Shirts",
-    "Denims",
-    "Trousers",
-    "Shorts",
-    "Sarongs",
-    "Underwear",
-    "Others",
-)
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class StockCreate(BaseModel):
@@ -20,6 +10,36 @@ class StockCreate(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     buying_price: float = Field(gt=0, allow_inf_nan=False)
     quantity: int = Field(ge=0)
+
+
+class CategoryCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=60)
+    code_prefix: str
+
+    @field_validator("name", mode="before")
+    @classmethod
+    def normalize_name(cls, value: str) -> str:
+        return value.strip() if isinstance(value, str) else value
+
+    @field_validator("code_prefix", mode="before")
+    @classmethod
+    def normalize_code_prefix(cls, value: str) -> str:
+        normalized = value.strip().lower() if isinstance(value, str) else value
+        if not isinstance(normalized, str) or re.fullmatch(r"[a-z]{2}", normalized) is None:
+            raise ValueError(
+                "Code initial must be exactly 2 English letters (e.g., ja)."
+            )
+        return normalized
+
+
+class CategoryResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+    code_prefix: str
+    is_default: bool
+    created_at: str
 
 
 class StockUpdate(BaseModel):

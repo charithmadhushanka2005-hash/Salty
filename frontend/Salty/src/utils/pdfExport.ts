@@ -1,6 +1,6 @@
 import { jsPDF } from 'jspdf'
 import autoTable from 'jspdf-autotable'
-import type { Bill } from '../types'
+import type { Bill, ShopCategory } from '../types'
 
 export interface PdfColumn {
   key: string
@@ -28,6 +28,7 @@ export interface BrandedPdfOptions {
   filename: string
   summaryCards?: PdfSummaryCard[]
   sections: PdfSection[]
+  categories?: ShopCategory[]
   closingText?: string
   orientation?: 'portrait' | 'landscape'
 }
@@ -43,6 +44,13 @@ const NAVY: [number, number, number] = [15, 23, 42]
 const SLATE: [number, number, number] = [248, 250, 252]
 const BORDER: [number, number, number] = [203, 213, 225]
 const MARGIN = 14
+
+function categoryDisplayName(value: string, categories: ShopCategory[] = []): string {
+  const category = categories.find(
+    (entry) => entry.name.toLowerCase() === value.trim().toLowerCase(),
+  )
+  return category?.name ?? value
+}
 
 export function formatPdfMoney(value: number): string {
   return `LKR ${new Intl.NumberFormat('en-LK', {
@@ -152,7 +160,13 @@ export function generateBrandedPdf(options: BrandedPdfOptions): void {
     autoTable(doc, {
       head: [section.columns.map((column) => column.header)],
       body: section.rows.map((row) =>
-        section.columns.map((column) => String(row[column.key] ?? '—')),
+        section.columns.map((column) => {
+          const value = row[column.key]
+          if (column.key === 'category' && typeof value === 'string') {
+            return categoryDisplayName(value, options.categories)
+          }
+          return String(value ?? '—')
+        }),
       ),
       startY: cursorY + 3,
       margin: { left: MARGIN, right: MARGIN, bottom: 17 },

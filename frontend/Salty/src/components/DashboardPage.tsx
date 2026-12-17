@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
 import * as api from '../api'
 import BillReceipt from './BillReceipt'
-import { CATEGORIES, type Bill, type Category, type StockItem, type Worker } from '../types'
+import type { Bill, ShopCategory, StockItem, Worker } from '../types'
 
 type Perspective = 'daily' | 'monthly' | 'yearly'
 
@@ -14,6 +14,7 @@ interface DashboardPageProps {
   stock: StockItem[]
   bills: Bill[]
   workers: Worker[]
+  categories: ShopCategory[]
   onRefresh: () => Promise<void>
 }
 
@@ -28,11 +29,11 @@ interface Totals {
 interface ProductTotals extends Totals {
   code: string
   name: string
-  category: Category
+  category: string
 }
 
 interface CategoryTotals extends Totals {
-  category: Category
+  category: string
 }
 
 interface WorkerAnalyticsEntry {
@@ -190,7 +191,7 @@ function productTotalsForBills(bills: Bill[]) {
       const current = products.get(item.code) ?? {
         code: item.code,
         name: item.name,
-        category: item.category ?? 'Others',
+        category: item.category || 'Uncategorized',
         ...emptyTotals(),
       }
       current.quantity += item.quantity
@@ -203,14 +204,14 @@ function productTotalsForBills(bills: Bill[]) {
   return products
 }
 
-function categoryTotalsForBills(bills: Bill[]) {
-  const categories = new Map<Category, CategoryTotals>(
-    CATEGORIES.map((category) => [category, { category, ...emptyTotals() }]),
+function categoryTotalsForBills(bills: Bill[], shopCategories: ShopCategory[]) {
+  const categories = new Map<string, CategoryTotals>(
+    shopCategories.map(({ name }) => [name, { category: name, ...emptyTotals() }]),
   )
   for (const bill of bills) {
     const commissions = billItemCommissions(bill)
     bill.items.forEach((item, index) => {
-      const category = item.category ?? 'Others'
+      const category = item.category || 'Uncategorized'
       const current = categories.get(category) ?? {
         category,
         ...emptyTotals(),
@@ -367,6 +368,7 @@ export default function DashboardPage({
   stock,
   bills,
   workers,
+  categories: shopCategories,
   onRefresh,
 }: DashboardPageProps) {
   const [initialDate] = useState(() => new Date())
@@ -422,10 +424,13 @@ export default function DashboardPage({
   )
   const previousProducts = useMemo(() => productTotalsForBills(previousBills), [previousBills])
   const categories = useMemo(
-    () => categoryTotalsForBills(periodBills).sort((a, b) => b.quantity - a.quantity),
-    [periodBills],
+    () => categoryTotalsForBills(periodBills, shopCategories).sort((a, b) => b.quantity - a.quantity),
+    [periodBills, shopCategories],
   )
-  const previousCategories = useMemo(() => categoryTotalsForBills(previousBills), [previousBills])
+  const previousCategories = useMemo(
+    () => categoryTotalsForBills(previousBills, shopCategories),
+    [previousBills, shopCategories],
+  )
   const activeWorkers = useMemo(() => {
     const entries = new Map<string, WorkerAnalyticsEntry>()
     const knownNames = new Set(
@@ -678,6 +683,7 @@ export default function DashboardPage({
           { label: 'Bank Commission', value: formatPdfMoney(fullStoreTotals.bankCommission) },
           { label: 'Net Profit', value: formatPdfMoney(fullStoreTotals.profit) },
         ],
+        categories: shopCategories,
         sections: [
           {
             title: 'Section 1: Complete Stock Inventory',

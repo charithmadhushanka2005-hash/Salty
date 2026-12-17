@@ -5,7 +5,15 @@ import HostPortalPage from './components/HostPortalPage'
 import SellingPage from './components/SellingPage'
 import StockQuantityPage from './components/StockQuantityPage'
 import WorkersPage from './components/WorkersPage'
-import type { AuthResponse, AuthUser, Bill, HostOverview, StockItem, Worker } from './types'
+import type {
+  AuthResponse,
+  AuthUser,
+  Bill,
+  HostOverview,
+  ShopCategory,
+  StockItem,
+  Worker,
+} from './types'
 import * as api from './api'
 import './App.css'
 
@@ -19,6 +27,7 @@ function App() {
     api.getStoredAuthToken() ? api.getStoredAuthUser() : null,
   )
   const [stock, setStock] = useState<StockItem[]>([])
+  const [categories, setCategories] = useState<ShopCategory[]>([])
   const [workers, setWorkers] = useState<Worker[]>([])
   const [bills, setBills] = useState<Bill[]>([])
   const [hostOverview, setHostOverview] = useState<HostOverview | null>(null)
@@ -34,6 +43,7 @@ function App() {
     api.clearAuthSession()
     setCurrentUser(null)
     setStock([])
+    setCategories([])
     setWorkers([])
     setBills([])
     setHostOverview(null)
@@ -53,6 +63,7 @@ function App() {
 
   const handleAuthenticated = useCallback((auth: AuthResponse) => {
     setStock([])
+    setCategories([])
     setWorkers([])
     setBills([])
     setHostOverview(null)
@@ -78,14 +89,16 @@ function App() {
         setHostOverview(nextOverview)
         setHealth(nextHealth)
       } else {
-        const [nextStock, nextWorkers, nextBills, nextHealth] = await Promise.all([
+        const [nextStock, nextCategories, nextWorkers, nextBills, nextHealth] = await Promise.all([
           api.getStock(),
+          api.fetchCategories(),
           api.getWorkers(),
           api.getBills(),
           api.getHealth(),
         ])
         if (api.getStoredAuthToken() !== sessionToken) return
         setStock(nextStock)
+        setCategories(nextCategories)
         setWorkers(nextWorkers)
         setBills(nextBills)
         setHealth(nextHealth)
@@ -95,6 +108,12 @@ function App() {
       if (api.getStoredAuthToken() === sessionToken) setSyncing(false)
     }
   }, [currentUser])
+
+  const refreshCategories = useCallback(async () => {
+    const sessionToken = api.getStoredAuthToken()
+    const nextCategories = await api.fetchCategories()
+    if (api.getStoredAuthToken() === sessionToken) setCategories(nextCategories)
+  }, [])
 
   const userId = currentUser?.id ?? null
   const userRole = currentUser?.role ?? null
@@ -157,11 +176,19 @@ function App() {
           if (active && api.getStoredAuthToken() === sessionToken) setLoading(false)
         })
     } else {
-      Promise.all([api.fetchCurrentUser(), api.getStock(), api.getWorkers(), api.getBills(), api.getHealth()])
-        .then(([verifiedUser, nextStock, nextWorkers, nextBills, nextHealth]) => {
+      Promise.all([
+        api.fetchCurrentUser(),
+        api.getStock(),
+        api.fetchCategories(),
+        api.getWorkers(),
+        api.getBills(),
+        api.getHealth(),
+      ])
+        .then(([verifiedUser, nextStock, nextCategories, nextWorkers, nextBills, nextHealth]) => {
           if (!active || api.getStoredAuthToken() !== sessionToken) return
           setCurrentUser(verifiedUser)
           setStock(nextStock)
+          setCategories(nextCategories)
           setWorkers(nextWorkers)
           setBills(nextBills)
           setHealth(nextHealth)
@@ -378,6 +405,7 @@ function App() {
                     ownerName={currentUser.owner_name}
                     shopPhoneNumber={currentUser.phone_number}
                     cardCommissionRate={currentUser.card_commission_rate ?? 3}
+                    categories={categories}
                     stock={stock}
                     workers={workers}
                     bills={bills}
@@ -390,6 +418,8 @@ function App() {
                     ownerName={currentUser.owner_name}
                     shopPhoneNumber={currentUser.phone_number}
                     items={stock}
+                    categories={categories}
+                    onRefreshCategories={refreshCategories}
                     onRefresh={refreshData}
                   />
                 )}
@@ -399,6 +429,7 @@ function App() {
                     ownerName={currentUser.owner_name}
                     shopPhoneNumber={currentUser.phone_number}
                     cardCommissionRate={currentUser.card_commission_rate ?? 3}
+                    categories={categories}
                     onSaveCommissionRate={async (rate) => {
                       const sessionToken = api.getStoredAuthToken()
                       const updatedUser = await api.updateShopSettings(rate)

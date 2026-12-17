@@ -1,14 +1,12 @@
-export const CATEGORIES = [
-  'Shirts',
-  'Denims',
-  'Trousers',
-  'Shorts',
-  'Sarongs',
-  'Underwear',
-  'Others',
-] as const
+export type Category = string
 
-export type Category = (typeof CATEGORIES)[number]
+export interface ShopCategory {
+  id: number
+  name: string
+  code_prefix: string
+  is_default: boolean
+  created_at: string
+}
 
 export interface StockItem {
   id: string

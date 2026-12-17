@@ -31,15 +31,24 @@ from database import (
     run_safe_column_migrations,
     run_safe_migrations,
 )
-from models import Bill, BillItem, ShopAccount, StockItem, Worker
+from models import (
+    DEFAULT_CATEGORIES,
+    Bill,
+    BillItem,
+    ShopAccount,
+    ShopCategory,
+    StockItem,
+    Worker,
+)
 from schemas import (
-    CATEGORIES,
     AuthResponse,
     BackupRestoreRequest,
     BackupRestoreResponse,
     BillCreate,
     BillItemResponse,
     BillResponse,
+    CategoryCreate,
+    CategoryResponse,
     HostOverviewResponse,
     HostShopSummary,
     RestockRequest,
@@ -55,16 +64,6 @@ from schemas import (
     WorkerUpdate,
 )
 
-
-CATEGORY_PREFIXES = {
-    "Shirts": "sh",
-    "Denims": "de",
-    "Trousers": "tr",
-    "Shorts": "so",
-    "Sarongs": "sa",
-    "Underwear": "un",
-    "Others": "ot",
-}
 
 HOST_ADMIN_PASSWORD = os.getenv("HOST_ADMIN_PASSWORD")
 
@@ -132,6 +131,20 @@ def initialize_database():
     run_safe_migrations(engine)
 
 
+def add_default_categories(db: Session, shop_id: int) -> None:
+    created_at = datetime.now(timezone.utc).isoformat()
+    db.add_all(
+        ShopCategory(
+            shop_id=shop_id,
+            name=name,
+            code_prefix=code_prefix,
+            is_default=True,
+            created_at=created_at,
+        )
+        for name, code_prefix in DEFAULT_CATEGORIES
+    )
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     initialize_database()
@@ -149,6 +162,9 @@ async def validation_error_handler(_request: Request, exc: RequestValidationErro
         value = error.get("input")
         if isinstance(value, float) and not math.isfinite(value):
             error["input"] = repr(value)
+        context = error.get("ctx")
+        if isinstance(context, dict) and isinstance(context.get("error"), Exception):
+            context["error"] = str(context["error"])
     return JSONResponse(status_code=422, content={"detail": errors})
 
 
@@ -248,6 +264,8 @@ def register_shop(payload: ShopRegisterRequest, db: Session = Depends(get_db)):
     )
     db.add(shop)
     try:
+        db.flush()
+        add_default_categories(db, shop.id)
         db.commit()
         db.refresh(shop)
     except IntegrityError:
@@ -289,6 +307,77 @@ def login_shop(payload: ShopLoginRequest, db: Session = Depends(get_db)):
 @app.get("/api/auth/me", response_model=ShopUserResponse)
 def get_me(current_shop: ShopAccount = Depends(get_current_shop)):
     return current_shop
+
+
+@app.get("/api/categories", response_model=List[CategoryResponse])
+def list_categories(
+    current_shop: ShopAccount = Depends(get_current_shop),
+    db: Session = Depends(get_db),
+):
+    return (
+        db.query(ShopCategory)
+        .filter(ShopCategory.shop_id == current_shop.id)
+        .order_by(ShopCategory.is_default.desc(), ShopCategory.name.asc())
+        .all()
+    )
+
+
+@app.post(
+    "/api/categories",
+    response_model=CategoryResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_category(
+    payload: CategoryCreate,
+    current_shop: ShopAccount = Depends(get_current_shop),
+    db: Session = Depends(get_db),
+):
+    name = payload.name.strip()
+    duplicate_name = (
+        db.query(ShopCategory)
+        .filter(
+            ShopCategory.shop_id == current_shop.id,
+            func.lower(ShopCategory.name) == name.lower(),
+        )
+        .first()
+    )
+    if duplicate_name:
+        raise HTTPException(
+            status_code=400,
+            detail="A category with this name already exists in your shop.",
+        )
+    duplicate_prefix = (
+        db.query(ShopCategory)
+        .filter(
+            ShopCategory.shop_id == current_shop.id,
+            func.lower(ShopCategory.code_prefix) == payload.code_prefix,
+        )
+        .first()
+    )
+    if duplicate_prefix:
+        raise HTTPException(
+            status_code=400,
+            detail="This 2-letter code initial is already used in your shop.",
+        )
+
+    category = ShopCategory(
+        shop_id=current_shop.id,
+        name=name,
+        code_prefix=payload.code_prefix,
+        is_default=False,
+        created_at=datetime.now(timezone.utc).isoformat(),
+    )
+    db.add(category)
+    try:
+        db.commit()
+        db.refresh(category)
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status_code=400,
+            detail="A category with this name or code initial already exists in your shop.",
+        )
+    return category
 
 
 @app.patch("/api/shop/settings", response_model=ShopUserResponse)
@@ -383,6 +472,9 @@ def delete_shop_as_host(
         db.query(Worker).filter(Worker.shop_id == shop.id).delete(
             synchronize_session=False
         )
+        db.query(ShopCategory).filter(ShopCategory.shop_id == shop.id).delete(
+            synchronize_session=False
+        )
         db.delete(shop)
         db.commit()
     except Exception:
@@ -392,20 +484,36 @@ def delete_shop_as_host(
 
 
 def next_item_code(db: Session, shop_id: int, category: str) -> str:
-    prefix = CATEGORY_PREFIXES.get(category)
-    if prefix is None:
+    category_row = (
+        db.query(ShopCategory)
+        .filter(
+            ShopCategory.shop_id == shop_id,
+            func.lower(ShopCategory.name) == category.strip().lower(),
+        )
+        .first()
+    )
+    if category_row is None:
         raise HTTPException(status_code=400, detail="Unknown stock category.")
+    prefix = category_row.code_prefix
     pattern = re.compile(rf"^{prefix}(\d+)$", re.IGNORECASE)
     highest = 0
     codes = (
         db.query(StockItem.code)
-        .filter(StockItem.shop_id == shop_id, StockItem.category == category)
+        .filter(
+            StockItem.shop_id == shop_id,
+            func.lower(StockItem.code).like(f"{prefix}%"),
+        )
         .all()
     )
     for (code,) in codes:
         match = pattern.match(code)
         if match:
             highest = max(highest, int(match.group(1)))
+    if highest >= 999:
+        raise HTTPException(
+            status_code=409,
+            detail=f"No item codes remain for the {category_row.name} category.",
+        )
     return f"{prefix}{highest + 1:03d}"
 
 
@@ -474,8 +582,6 @@ def get_next_code(
     current_shop: ShopAccount = Depends(get_current_shop),
     db: Session = Depends(get_db),
 ):
-    if category not in CATEGORIES:
-        raise HTTPException(status_code=400, detail="Unknown stock category.")
     return {"code": next_item_code(db, current_shop.id, category)}
 
 
@@ -485,15 +591,23 @@ def create_stock_item(
     current_shop: ShopAccount = Depends(get_current_shop),
     db: Session = Depends(get_db),
 ):
-    if payload.category not in CATEGORIES:
+    category = (
+        db.query(ShopCategory)
+        .filter(
+            ShopCategory.shop_id == current_shop.id,
+            func.lower(ShopCategory.name) == payload.category.strip().lower(),
+        )
+        .first()
+    )
+    if category is None:
         raise HTTPException(status_code=400, detail="Unknown stock category.")
     name = payload.name.strip()
     if not name:
         raise HTTPException(status_code=422, detail="Item name cannot be empty.")
     item = StockItem(
         shop_id=current_shop.id,
-        code=next_item_code(db, current_shop.id, payload.category),
-        category=payload.category,
+        code=next_item_code(db, current_shop.id, category.name),
+        category=category.name,
         name=name,
         buying_price=payload.buying_price,
         quantity=payload.quantity,
@@ -835,11 +949,50 @@ def restore_database_backup(
                     status_code=422,
                     detail="Backup contains a stock item with an empty code or name.",
                 )
-            if source_item.category not in CATEGORIES:
-                raise HTTPException(
-                    status_code=422,
-                    detail=f"Backup contains an unsupported stock category: {source_item.category}.",
+            category = (
+                db.query(ShopCategory)
+                .filter(
+                    ShopCategory.shop_id == current_shop.id,
+                    func.lower(ShopCategory.name) == source_item.category.strip().lower(),
                 )
+                .first()
+            )
+            if category is None:
+                code_prefix_match = re.match(r"^([a-z]{2})", code, re.IGNORECASE)
+                if code_prefix_match is None:
+                    raise HTTPException(
+                        status_code=422,
+                        detail=(
+                            "Backup contains a custom category without a valid "
+                            "2-letter item code prefix."
+                        ),
+                    )
+                code_prefix = code_prefix_match.group(1).lower()
+                prefix_conflict = (
+                    db.query(ShopCategory)
+                    .filter(
+                        ShopCategory.shop_id == current_shop.id,
+                        func.lower(ShopCategory.code_prefix) == code_prefix,
+                    )
+                    .first()
+                )
+                if prefix_conflict:
+                    raise HTTPException(
+                        status_code=422,
+                        detail=(
+                            "Backup category code initial conflicts with an existing "
+                            "shop category."
+                        ),
+                    )
+                category = ShopCategory(
+                    shop_id=current_shop.id,
+                    name=source_item.category.strip(),
+                    code_prefix=code_prefix,
+                    is_default=False,
+                    created_at=datetime.now(timezone.utc).isoformat(),
+                )
+                db.add(category)
+                db.flush()
             item = stock_by_code.get(code)
             if item is None:
                 created_at = source_item.created_at

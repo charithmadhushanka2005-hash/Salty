@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { CATEGORIES, type Category, type StockItem } from '../types'
+import type { Category, ShopCategory, StockItem } from '../types'
 import * as api from '../api'
 
 interface StockQuantityPageProps {
@@ -7,6 +7,8 @@ interface StockQuantityPageProps {
   ownerName: string
   shopPhoneNumber: string
   items: StockItem[]
+  categories: ShopCategory[]
+  onRefreshCategories: () => Promise<void>
   onRefresh: () => Promise<void>
 }
 
@@ -22,6 +24,8 @@ export default function StockQuantityPage({
   ownerName,
   shopPhoneNumber,
   items,
+  categories,
+  onRefreshCategories,
   onRefresh,
 }: StockQuantityPageProps) {
   const [category, setCategory] = useState<Category | ''>('')
@@ -29,7 +33,7 @@ export default function StockQuantityPage({
   const [initialQuantity, setInitialQuantity] = useState('')
   const [buyingPrice, setBuyingPrice] = useState('')
   const [search, setSearch] = useState('')
-  const [filterCategory, setFilterCategory] = useState<Category | 'All categories'>(
+  const [filterCategory, setFilterCategory] = useState<string | 'All categories'>(
     'All categories',
   )
   const [stockInputs, setStockInputs] = useState<Record<string, string>>({})
@@ -40,6 +44,20 @@ export default function StockQuantityPage({
   const [previewCode, setPreviewCode] = useState('')
   const [saving, setSaving] = useState(false)
   const [pdfError, setPdfError] = useState('')
+  const [categoryModalOpen, setCategoryModalOpen] = useState(false)
+  const [categoryName, setCategoryName] = useState('')
+  const [categoryPrefix, setCategoryPrefix] = useState('')
+  const [categoryError, setCategoryError] = useState('')
+  const [categoryMessage, setCategoryMessage] = useState('')
+  const [savingCategory, setSavingCategory] = useState(false)
+
+  const availableCategories = useMemo(
+    () => [...new Set([
+      ...categories.map((entry) => entry.name),
+      ...items.map((item) => item.category).filter(Boolean),
+    ])].sort((first, second) => first.localeCompare(second)),
+    [categories, items],
+  )
 
   useEffect(() => {
     let active = true
@@ -53,6 +71,44 @@ export default function StockQuantityPage({
     }
     return () => { active = false }
   }, [category, items])
+
+  function openCategoryModal() {
+    setCategoryName('')
+    setCategoryPrefix('')
+    setCategoryError('')
+    setCategoryModalOpen(true)
+    setCategoryMessage('')
+  }
+
+  async function saveCategory(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const trimmedName = categoryName.trim()
+    if (!trimmedName || trimmedName.length > 60) {
+      setCategoryError('Enter a category name between 1 and 60 characters.')
+      return
+    }
+    if (!/^[a-z]{2}$/.test(categoryPrefix)) {
+      setCategoryError('Code initial must be exactly 2 English letters (e.g., ja).')
+      return
+    }
+
+    setSavingCategory(true)
+    setCategoryError('')
+    try {
+      const created = await api.createCategory({
+        name: trimmedName,
+        code_prefix: categoryPrefix,
+      })
+      await onRefreshCategories()
+      setCategory(created.name)
+      setCategoryMessage(`${created.name} category added. It is selected for your new stock item.`)
+      setCategoryModalOpen(false)
+    } catch (error) {
+      setCategoryError(error instanceof Error ? error.message : 'Could not add this category.')
+    } finally {
+      setSavingCategory(false)
+    }
+  }
 
   const filteredItems = useMemo(() => {
     const query = search.trim().toLowerCase()
@@ -86,6 +142,7 @@ export default function StockQuantityPage({
           { label: 'Total Units', value: String(totalUnits) },
           { label: 'Inventory Value (at cost)', value: formatPdfMoney(inventoryValue) },
         ],
+        categories,
         sections: [{
           title: 'Complete Stock Inventory',
           columns: [
@@ -229,6 +286,13 @@ export default function StockQuantityPage({
             <h2>Add a new item</h2>
             <p>Choose a category first to generate its item code.</p>
           </div>
+          <button
+            type="button"
+            className="button button-category-add"
+            onClick={openCategoryModal}
+          >
+            + Add Category
+          </button>
         </div>
         <form className="add-item-form" onSubmit={addItem}>
           <label>
@@ -239,8 +303,8 @@ export default function StockQuantityPage({
               required
             >
               <option value="">Select category</option>
-              {CATEGORIES.map((entry) => (
-                <option key={entry} value={entry}>{entry}</option>
+              {categories.map((entry) => (
+                <option key={entry.id} value={entry.name}>{entry.name}</option>
               ))}
             </select>
           </label>
@@ -287,6 +351,7 @@ export default function StockQuantityPage({
         </form>
         {saving && <p className="status-message" role="status">Saving stock changes...</p>}
         {formError && <p className="form-error" role="alert">{formError}</p>}
+        {categoryMessage && <p className="category-success" role="status">{categoryMessage}</p>}
       </section>
 
       <section className="panel stock-panel">
@@ -314,10 +379,10 @@ export default function StockQuantityPage({
               aria-label="Filter by category"
               className="category-filter"
               value={filterCategory}
-              onChange={(event) => setFilterCategory(event.target.value as Category | 'All categories')}
+              onChange={(event) => setFilterCategory(event.target.value)}
             >
               <option>All categories</option>
-              {CATEGORIES.map((entry) => <option key={entry}>{entry}</option>)}
+              {availableCategories.map((entry) => <option key={entry}>{entry}</option>)}
             </select>
           </div>
         </div>
@@ -409,6 +474,93 @@ export default function StockQuantityPage({
         </div>
         <div className="stock-footnote"><span className="legend-low" /> Low stock: 3 units or fewer <span className="legend-out" /> Out of stock</div>
       </section>
+
+      {categoryModalOpen && (
+        <div
+          className="modal-backdrop category-modal-backdrop"
+          role="presentation"
+          onMouseDown={(event) => {
+            if (!savingCategory && event.target === event.currentTarget) {
+              setCategoryModalOpen(false)
+            }
+          }}
+        >
+          <section
+            className="panel category-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="add-category-title"
+          >
+            <div className="category-modal-heading">
+              <div>
+                <p className="eyebrow">SHOP CATEGORY</p>
+                <h2 id="add-category-title">Add a custom category</h2>
+                <p>Choose a name and a unique 2-letter code initial for this shop.</p>
+              </div>
+              <button
+                type="button"
+                className="icon-button"
+                aria-label="Close category dialog"
+                onClick={() => setCategoryModalOpen(false)}
+                disabled={savingCategory}
+              >
+                ×
+              </button>
+            </div>
+            <form className="category-modal-form" onSubmit={saveCategory}>
+              <label>
+                Category Name
+                <input
+                  value={categoryName}
+                  onChange={(event) => setCategoryName(event.target.value)}
+                  placeholder="e.g. Jacket"
+                  maxLength={60}
+                  required
+                />
+              </label>
+              <label>
+                Code Initial (2 letters only)
+                <input
+                  value={categoryPrefix}
+                  onChange={(event) => setCategoryPrefix(
+                    event.target.value.replace(/[^a-z]/gi, '').toLowerCase().slice(0, 2),
+                  )}
+                  placeholder="e.g. ja"
+                  maxLength={2}
+                  inputMode="text"
+                  autoCapitalize="none"
+                  required
+                  aria-describedby="category-prefix-help"
+                />
+                <small id="category-prefix-help">Use two English letters, such as ja.</small>
+              </label>
+              <div className="category-code-preview" aria-live="polite">
+                {categoryName.trim() && /^[a-z]{2}$/.test(categoryPrefix)
+                  ? `First item code preview: ${categoryPrefix}001`
+                  : 'Enter a category name and 2-letter initial to preview its first item code.'}
+              </div>
+              {categoryError && <p className="form-error" role="alert">{categoryError}</p>}
+              <div className="category-modal-actions">
+                <button
+                  type="button"
+                  className="button button-secondary"
+                  onClick={() => setCategoryModalOpen(false)}
+                  disabled={savingCategory}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="button button-primary"
+                  disabled={savingCategory}
+                >
+                  {savingCategory ? 'Saving...' : 'Save category'}
+                </button>
+              </div>
+            </form>
+          </section>
+        </div>
+      )}
     </div>
   )
 }

@@ -13,7 +13,7 @@ from sqlalchemy.orm import sessionmaker
 import main
 import database
 from database import get_db
-from models import Bill, BillItem, ShopAccount, StockItem, Worker
+from models import Bill, BillItem, ShopAccount, ShopCategory, StockItem, Worker
 from reset_for_launch import reset_database
 
 
@@ -63,6 +63,7 @@ class BackendApiTests(unittest.TestCase):
             db.query(Bill).delete(synchronize_session=False)
             db.query(StockItem).delete(synchronize_session=False)
             db.query(Worker).delete(synchronize_session=False)
+            db.query(ShopCategory).delete(synchronize_session=False)
             db.query(ShopAccount).filter(ShopAccount.role != "host").delete(synchronize_session=False)
             db.commit()
         self.client.headers.clear()
@@ -137,6 +138,109 @@ class BackendApiTests(unittest.TestCase):
         self.assertEqual(self.client.get("/api/stock/next-code/Unknown").status_code, 400)
         codes = [item["code"] for item in self.client.get("/api/stock").json()]
         self.assertEqual(len(codes), len(set(codes)))
+
+    def test_custom_categories_are_shop_scoped_and_generate_codes(self):
+        categories = self.client.get("/api/categories").json()
+        defaults = {
+            category["name"]: category["code_prefix"]
+            for category in categories
+            if category["is_default"]
+        }
+        self.assertEqual(
+            defaults,
+            {
+                "Shirts": "sh",
+                "Denims": "de",
+                "Trousers": "tr",
+                "Shorts": "so",
+                "Sarongs": "sa",
+                "Underwear": "un",
+                "Others": "ot",
+            },
+        )
+
+        created = self.client.post(
+            "/api/categories",
+            json={"name": " Jacket ", "code_prefix": " JA "},
+        )
+        self.assertEqual(created.status_code, 201, created.text)
+        self.assertEqual(created.json()["name"], "Jacket")
+        self.assertEqual(created.json()["code_prefix"], "ja")
+        self.assertEqual(self.create_stock(category="Jacket")["code"], "ja001")
+        self.assertEqual(self.create_stock(category="Jacket")["code"], "ja002")
+
+        for invalid_initial in ("j", "jac", "j1", ""):
+            response = self.client.post(
+                "/api/categories",
+                json={
+                    "name": f"Invalid {invalid_initial!r}",
+                    "code_prefix": invalid_initial,
+                },
+            )
+            self.assertEqual(response.status_code, 422, response.text)
+            self.assertIn("exactly 2 English letters", response.text)
+
+        duplicate_name = self.client.post(
+            "/api/categories",
+            json={"name": "jacket", "code_prefix": "jk"},
+        )
+        self.assertEqual(duplicate_name.status_code, 400, duplicate_name.text)
+        duplicate_prefix = self.client.post(
+            "/api/categories",
+            json={"name": "Vest", "code_prefix": "ja"},
+        )
+        self.assertEqual(duplicate_prefix.status_code, 400, duplicate_prefix.text)
+
+        second_shop = self.client.post(
+            "/api/auth/register",
+            json={
+                "shop_name": "Second Shop",
+                "owner_name": "Second Owner",
+                "phone_number": "0770000002",
+                "password": "testpassword",
+            },
+        )
+        self.assertEqual(second_shop.status_code, 201, second_shop.text)
+        second_headers = {
+            "Authorization": f"Bearer {second_shop.json()['access_token']}"
+        }
+        independent_category = self.client.post(
+            "/api/categories",
+            json={"name": "Jacket", "code_prefix": "ja"},
+            headers=second_headers,
+        )
+        self.assertEqual(independent_category.status_code, 201, independent_category.text)
+
+        host_admin_password = os.getenv("HOST_ADMIN_PASSWORD")
+        host_login = self.client.post(
+            "/api/auth/login",
+            json={
+                "phone_number": "0768295010",
+                "password": host_admin_password,
+            },
+        )
+        self.assertEqual(host_login.status_code, 200, host_login.text)
+        host_headers = {
+            "Authorization": f"Bearer {host_login.json()['access_token']}"
+        }
+        deleted = self.client.delete(
+            f"/api/host/shops/{second_shop.json()['user']['id']}",
+            headers=host_headers,
+        )
+        self.assertEqual(deleted.status_code, 204, deleted.text)
+        with self.test_sessions() as db:
+            self.assertEqual(
+                db.query(ShopCategory)
+                .filter(ShopCategory.shop_id == second_shop.json()["user"]["id"])
+                .count(),
+                0,
+            )
+            self.assertEqual(
+                db.query(ShopCategory)
+                .filter(ShopCategory.shop_id == self.shop_id)
+                .count(),
+                8,
+            )
 
     def test_restock_update_and_invalid_stock_values(self):
         item = self.create_stock(quantity=3)

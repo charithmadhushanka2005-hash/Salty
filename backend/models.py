@@ -16,6 +16,17 @@ from sqlalchemy.orm import relationship
 from database import Base
 
 
+DEFAULT_CATEGORIES = (
+    ("Shirts", "sh"),
+    ("Denims", "de"),
+    ("Trousers", "tr"),
+    ("Shorts", "so"),
+    ("Sarongs", "sa"),
+    ("Underwear", "un"),
+    ("Others", "ot"),
+)
+
+
 class ShopAccount(Base):
     __tablename__ = "shops"
 
@@ -34,8 +45,35 @@ class ShopAccount(Base):
     )
 
     stock_items = relationship("StockItem", back_populates="shop", cascade="all, delete-orphan")
+    categories = relationship("ShopCategory", back_populates="shop", cascade="all, delete-orphan")
     workers = relationship("Worker", back_populates="shop", cascade="all, delete-orphan")
     bills = relationship("Bill", back_populates="shop", cascade="all, delete-orphan")
+
+
+class ShopCategory(Base):
+    __tablename__ = "shop_categories"
+    __table_args__ = (
+        UniqueConstraint("shop_id", "code_prefix", name="uq_shop_category_prefix"),
+        UniqueConstraint("shop_id", "name", name="uq_shop_category_name"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    shop_id = Column(
+        Integer,
+        ForeignKey("shops.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    name = Column(String(60), nullable=False)
+    code_prefix = Column(String(2), nullable=False)
+    is_default = Column(Boolean, nullable=False, default=False)
+    created_at = Column(
+        String(50),
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc).isoformat(),
+    )
+
+    shop = relationship("ShopAccount", back_populates="categories")
 
 
 class StockItem(Base):

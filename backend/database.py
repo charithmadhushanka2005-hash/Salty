@@ -1,5 +1,6 @@
 import os
 import time
+from datetime import datetime, timezone
 from typing import Optional, Sequence, Tuple
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -596,6 +597,34 @@ def run_safe_migrations(target_engine) -> None:
             )
 
     run_safe_column_migrations(target_engine)
+
+    from models import DEFAULT_CATEGORIES
+
+    created_at = datetime.now(timezone.utc).isoformat()
+    for name, code_prefix in DEFAULT_CATEGORIES:
+        _execute_autocommit_with_retry(
+            target_engine,
+            """
+            INSERT INTO shop_categories (shop_id, name, code_prefix, is_default, created_at)
+            SELECT shops.id, :name, :code_prefix, :is_default, :created_at
+            FROM shops
+            WHERE NOT EXISTS (
+                SELECT 1 FROM shop_categories
+                WHERE shop_categories.shop_id = shops.id
+                  AND (
+                    shop_categories.name = :name
+                    OR shop_categories.code_prefix = :code_prefix
+                  )
+            )
+            ON CONFLICT DO NOTHING
+            """,
+            {
+                "name": name,
+                "code_prefix": code_prefix,
+                "is_default": True,
+                "created_at": created_at,
+            },
+        )
 
 
 DATABASE_URL = resolve_database_url()

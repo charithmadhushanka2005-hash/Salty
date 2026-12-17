@@ -6,6 +6,7 @@ import type {
   Category,
   HostOverview,
   PaymentMethod,
+  ShopCategory,
   StockItem,
   Worker,
 } from './types'
@@ -337,6 +338,20 @@ function mapBill(bill: ApiBill): Bill {
 export async function getStock(): Promise<StockItem[]> {
   const stock = await apiFetch<ApiStockItem[]>('/stock')
   return stock.map(mapStock)
+}
+
+export async function fetchCategories(): Promise<ShopCategory[]> {
+  return apiFetch<ShopCategory[]>('/categories')
+}
+
+export async function createCategory(input: {
+  name: string
+  code_prefix: string
+}): Promise<ShopCategory> {
+  return apiFetch<ShopCategory>('/categories', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  })
 }
 
 export async function getNextStockCode(category: Category): Promise<string> {

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import BillReceipt from './BillReceipt'
-import type { Bill, PaymentMethod, StockItem, Worker } from '../types'
+import type { Bill, PaymentMethod, ShopCategory, StockItem, Worker } from '../types'
 import * as api from '../api'
 import { openSmsBill, openWhatsAppBill } from '../utils/billMessaging'
 
@@ -9,6 +9,7 @@ interface SellingPageProps {
   ownerName: string
   shopPhoneNumber: string
   cardCommissionRate: number
+  categories: ShopCategory[]
   stock: StockItem[]
   workers: Worker[]
   bills: Bill[]
@@ -92,6 +93,7 @@ export default function SellingPage({
   ownerName,
   shopPhoneNumber,
   cardCommissionRate,
+  categories,
   stock,
   workers,
   bills,
@@ -120,6 +122,10 @@ export default function SellingPage({
   const stockByCode = useMemo(
     () => new Map(stock.map((item) => [item.code.toLowerCase(), item])),
     [stock],
+  )
+  const categoryNames = useMemo(
+    () => new Map(categories.map((category) => [category.name.toLowerCase(), category.name])),
+    [categories],
   )
   const today = useMemo(() => {
     const [year, month, day] = todayKey.split('-').map(Number)
@@ -531,7 +537,7 @@ export default function SellingPage({
                           {item ? (
                             <div className="sale-item-name">
                               <strong>{item.name}</strong>
-                              <span>{item.category}</span>
+                              <span>{categoryNames.get(item.category.toLowerCase()) ?? item.category}</span>
                             </div>
                           ) : <span className="muted-cell">Enter a code</span>}
                         </td>
