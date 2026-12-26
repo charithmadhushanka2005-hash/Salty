@@ -2032,6 +2032,21 @@ select:focus {
   white-space: nowrap;
 }
 
+.breakdown-negative-row > td {
+  background: rgba(195, 74, 83, 0.075);
+}
+
+.exchange-credit-note {
+  margin: 11px 19px 0;
+  padding: 9px 11px;
+  border: 1px solid rgba(195, 74, 83, 0.2);
+  border-radius: 7px;
+  color: #a63c47;
+  background: rgba(195, 74, 83, 0.06);
+  font-size: 10px;
+  font-weight: 650;
+}
+
 .button-view-bill {
   min-height: 27px;
   padding: 0 8px;
@@ -2052,7 +2067,7 @@ select:focus {
 }
 
 .worker-performance-table {
-  min-width: 760px;
+  min-width: 880px;
 }
 
 .dashboard-worker {
@@ -2117,7 +2132,7 @@ select:focus {
 }
 
 .product-table {
-  min-width: 625px;
+  min-width: 740px;
 }
 
 .ranked-product {
@@ -2189,6 +2204,16 @@ select:focus {
 .category-performance {
   padding: 11px 1px 10px;
   border-bottom: 1px solid #f0f1f5;
+}
+
+.category-performance-negative {
+  padding-left: 8px;
+  border-left: 3px solid #c34a53;
+  background: rgba(195, 74, 83, 0.05);
+}
+
+.category-performance-negative .category-performance-heading > strong {
+  color: #a63c47;
 }
 
 .category-performance:last-child {
@@ -3357,6 +3382,16 @@ select:focus {
   color: #fb7185 !important;
 }
 
+.breakdown-negative-row > td {
+  background: rgba(251, 113, 133, 0.08) !important;
+}
+
+.exchange-credit-note {
+  border-color: rgba(251, 113, 133, 0.25) !important;
+  color: #fda4af !important;
+  background: rgba(251, 113, 133, 0.09) !important;
+}
+
 .contribution-track,
 .category-share-track {
   background: #1e293b !important;
@@ -3389,6 +3424,15 @@ select:focus {
 
 .category-performance {
   border-color: #1e293b !important;
+}
+
+.category-performance-negative {
+  border-left-color: #fb7185 !important;
+  background: rgba(251, 113, 133, 0.07) !important;
+}
+
+.category-performance-negative .category-performance-heading > strong {
+  color: #fda4af !important;
 }
 
 .category-financials {

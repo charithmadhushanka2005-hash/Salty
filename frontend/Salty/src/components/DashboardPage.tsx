@@ -2,6 +2,13 @@ import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent 
 import * as api from '../api'
 import BillReceipt from './BillReceipt'
 import type { Bill, ShopCategory, StockItem, Worker } from '../types'
+import {
+  computeCategoryTotals as categoryTotalsForBills,
+  computeProductTotalsMap as productTotalsForBills,
+  computeWorkerTotals,
+  isZeroBreakdownRow,
+  unusedExchangeCreditForBills,
+} from '../utils/breakdowns'
 import { compareItemCodes, normalizeItemCode } from '../utils/itemCode'
 
 type Perspective = 'daily' | 'monthly' | 'yearly'
@@ -25,21 +32,6 @@ interface Totals {
   profit: number
   cost: number
   bankCommission: number
-}
-
-interface ProductTotals extends Totals {
-  code: string
-  name: string
-  category: string
-}
-
-interface CategoryTotals extends Totals {
-  category: string
-}
-
-interface WorkerAnalyticsEntry {
-  id?: string
-  name: string
 }
 
 interface ChartPoint {
@@ -182,58 +174,9 @@ function totalsForBills(bills: Bill[]): Totals {
   return totals
 }
 
-function billWorkerNames(bill: Bill): string {
-  return [...new Set(bill.items.map((item) => item.workerName.trim()).filter(Boolean))]
-    .join(', ') || 'Unassigned'
-}
-
 function formatBillDateTime(value: string): string {
   const date = new Date(value)
   return Number.isFinite(date.getTime()) ? date.toLocaleString('en-LK') : '—'
-}
-
-function productTotalsForBills(bills: Bill[]) {
-  const products = new Map<string, ProductTotals>()
-  for (const bill of bills) {
-    const commissions = billItemCommissions(bill)
-    bill.items.forEach((item, index) => {
-      const codeKey = normalizeItemCode(item.code)
-      const current = products.get(codeKey) ?? {
-        code: item.code,
-        name: item.name,
-        category: item.category || 'Uncategorized',
-        ...emptyTotals(),
-      }
-      current.quantity += item.quantity
-      current.income += item.sellingPrice * item.quantity
-      current.profit +=
-        (item.sellingPrice - item.buyingPrice) * item.quantity - commissions[index]
-      products.set(codeKey, current)
-    })
-  }
-  return products
-}
-
-function categoryTotalsForBills(bills: Bill[], shopCategories: ShopCategory[]) {
-  const categories = new Map<string, CategoryTotals>(
-    shopCategories.map(({ name }) => [name, { category: name, ...emptyTotals() }]),
-  )
-  for (const bill of bills) {
-    const commissions = billItemCommissions(bill)
-    bill.items.forEach((item, index) => {
-      const category = item.category || 'Uncategorized'
-      const current = categories.get(category) ?? {
-        category,
-        ...emptyTotals(),
-      }
-      current.quantity += item.quantity
-      current.income += item.sellingPrice * item.quantity
-      current.profit +=
-        (item.sellingPrice - item.buyingPrice) * item.quantity - commissions[index]
-      categories.set(category, current)
-    })
-  }
-  return [...categories.values()]
 }
 
 function formatHour(hour: number) {
@@ -480,68 +423,44 @@ export default function DashboardPage({
     [periodBills, perspective, activeMonth, activeYear],
   )
   const products = useMemo(
-    () => [...productTotalsForBills(periodBills).values()].sort((a, b) => b.quantity - a.quantity || b.income - a.income),
-    [periodBills],
+    () => [...productTotalsForBills(periodBills, stock, shopCategories).values()]
+      .sort((a, b) => b.quantity - a.quantity || b.income - a.income),
+    [periodBills, shopCategories, stock],
   )
-  const previousProducts = useMemo(() => productTotalsForBills(previousBills), [previousBills])
+  const visibleProducts = useMemo(() => {
+    const ranked = products.slice(0, 8)
+    const visibleCodes = new Set(ranked.map((product) => product.code))
+    return [
+      ...ranked,
+      ...products.filter((product) =>
+        !visibleCodes.has(product.code) &&
+        (product.quantity < 0 || product.income < 0 || product.cost < 0),
+      ),
+    ]
+  }, [products])
+  const previousProducts = useMemo(
+    () => productTotalsForBills(previousBills, stock, shopCategories),
+    [previousBills, shopCategories, stock],
+  )
   const categories = useMemo(
-    () => categoryTotalsForBills(periodBills, shopCategories).sort((a, b) => b.quantity - a.quantity),
-    [periodBills, shopCategories],
+    () => categoryTotalsForBills(periodBills, stock, shopCategories),
+    [periodBills, shopCategories, stock],
   )
   const previousCategories = useMemo(
-    () => categoryTotalsForBills(previousBills, shopCategories),
-    [previousBills, shopCategories],
+    () => categoryTotalsForBills(previousBills, stock, shopCategories),
+    [previousBills, shopCategories, stock],
   )
-  const activeWorkers = useMemo(() => {
-    const entries = new Map<string, WorkerAnalyticsEntry>()
-    const knownNames = new Set(
-      workers.map((worker) => worker.name.trim().toLowerCase()),
-    )
-    for (const worker of workers) entries.set(worker.id, worker)
-    for (const bill of periodBills) {
-      for (const item of bill.items) {
-        const name = item.workerName || 'Unassigned'
-        if (item.workerId) {
-          if (!entries.has(item.workerId)) entries.set(item.workerId, { id: item.workerId, name })
-        } else if (!knownNames.has(name.trim().toLowerCase())) {
-          entries.set(`legacy-${name.toLowerCase()}`, { name })
-        }
-      }
-    }
-    return [...entries.values()]
-  }, [periodBills, workers])
-  const workerTotals = useMemo(() => {
-    const totalsByWorker = new Map<string, { name: string } & Totals>()
-    const workerIdByName = new Map<string, string>()
-    for (const worker of activeWorkers) {
-      const key = worker.id ? `id:${worker.id}` : `legacy:${worker.name.trim().toLowerCase()}`
-      totalsByWorker.set(key, { name: worker.name, ...emptyTotals() })
-      if (worker.id) workerIdByName.set(worker.name.trim().toLowerCase(), key)
-    }
-
-    for (const bill of periodBills) {
-      const commissions = billItemCommissions(bill)
-      bill.items.forEach((item, index) => {
-        const normalizedName = (item.workerName || 'Unassigned').trim().toLowerCase()
-        const key = item.workerId
-          ? `id:${item.workerId}`
-          : workerIdByName.get(normalizedName) ?? `legacy:${normalizedName}`
-        const metrics = totalsByWorker.get(key)
-        if (!metrics) return
-        metrics.quantity += item.quantity
-        metrics.income += item.sellingPrice * item.quantity
-        metrics.profit +=
-          (item.sellingPrice - item.buyingPrice) * item.quantity - commissions[index]
-      })
-    }
-
-    return [...totalsByWorker.values()]
-      .map((metrics) => ({
-        ...metrics,
-        share: totals.income > 0 ? (metrics.income / totals.income) * 100 : 0,
-      }))
-      .sort((a, b) => b.income - a.income)
-  }, [activeWorkers, periodBills, totals.income])
+  const workerTotals = useMemo(
+    () => computeWorkerTotals(periodBills, workers, {
+      includeAllKnownWorkers: true,
+      totalIncome: totals.income,
+    }),
+    [periodBills, totals.income, workers],
+  )
+  const unusedCredit = useMemo(
+    () => unusedExchangeCreditForBills(periodBills),
+    [periodBills],
+  )
   const risingProducts = useMemo(() => {
     return [...products]
       .map((product) => {
@@ -629,6 +548,16 @@ export default function DashboardPage({
     try {
       const { formatPdfMoney, generateBrandedPdf } = await import('../utils/pdfExport')
       const periodName = perspective[0].toUpperCase() + perspective.slice(1)
+      const productBreakdown = [...productTotalsForBills(periodBills, stock, shopCategories).values()]
+        .sort((a, b) => b.quantity - a.quantity || b.income - a.income)
+      const categoryBreakdown = categoryTotalsForBills(periodBills, stock, shopCategories)
+      const workerBreakdown = computeWorkerTotals(periodBills, workers, {
+        totalIncome: totals.income,
+      })
+      const unusedCredit = unusedExchangeCreditForBills(periodBills)
+      const exchangeCreditNote = unusedCredit > 0
+        ? `No cash refund — unused exchange credit: ${formatPdfMoney(unusedCredit)}`
+        : undefined
       const rows = [...periodBills]
         .sort((first, second) => first.createdAt.localeCompare(second.createdAt))
         .flatMap((bill) => {
@@ -656,7 +585,7 @@ export default function DashboardPage({
             billNumber: bill.billNumber,
             paymentMethod: `RETURN (${bill.original_bill_number || '—'})`,
             dateTime: formatBillDateTime(bill.createdAt),
-            servedBy: billWorkerNames(bill),
+            servedBy: ret.originalWorkerName || 'Unassigned',
             code: ret.item_code,
             itemName: `${ret.item_name} (Returned)`,
             quantity: -ret.quantity,
@@ -701,6 +630,62 @@ export default function DashboardPage({
             { key: 'profit', header: 'Net Profit (LKR)', align: 'right' },
           ],
           rows,
+          afterTable: exchangeCreditNote,
+        }, {
+          title: 'Product Breakdown',
+          columns: [
+            { key: 'code', header: 'Code' },
+            { key: 'name', header: 'Product' },
+            { key: 'category', header: 'Category' },
+            { key: 'quantity', header: 'Net Qty', align: 'right' },
+            { key: 'income', header: 'Revenue (LKR)', align: 'right' },
+            { key: 'cost', header: 'Cost (LKR)', align: 'right' },
+            { key: 'profit', header: 'Net Profit (LKR)', align: 'right' },
+          ],
+          rows: productBreakdown.map((product) => ({
+            code: product.code,
+            name: product.name,
+            category: product.category,
+            quantity: product.quantity,
+            income: formatPdfMoney(product.income),
+            cost: formatPdfMoney(product.cost),
+            profit: formatPdfMoney(product.profit),
+          })),
+          afterTable: exchangeCreditNote,
+        }, {
+          title: 'Category Breakdown',
+          columns: [
+            { key: 'category', header: 'Category' },
+            { key: 'quantity', header: 'Net Qty', align: 'right' },
+            { key: 'income', header: 'Revenue (LKR)', align: 'right' },
+            { key: 'cost', header: 'Cost (LKR)', align: 'right' },
+            { key: 'profit', header: 'Net Profit (LKR)', align: 'right' },
+          ],
+          rows: categoryBreakdown.map((category) => ({
+            category: category.category,
+            quantity: category.quantity,
+            income: formatPdfMoney(category.income),
+            cost: formatPdfMoney(category.cost),
+            profit: formatPdfMoney(category.profit),
+          })),
+          afterTable: exchangeCreditNote,
+        }, {
+          title: 'Worker Breakdown',
+          columns: [
+            { key: 'name', header: 'Worker' },
+            { key: 'quantity', header: 'Net Qty', align: 'right' },
+            { key: 'income', header: 'Revenue (LKR)', align: 'right' },
+            { key: 'cost', header: 'Cost (LKR)', align: 'right' },
+            { key: 'profit', header: 'Net Profit (LKR)', align: 'right' },
+          ],
+          rows: workerBreakdown.map((worker) => ({
+            name: worker.name,
+            quantity: worker.quantity,
+            income: formatPdfMoney(worker.income),
+            cost: formatPdfMoney(worker.cost),
+            profit: formatPdfMoney(worker.profit),
+          })),
+          afterTable: exchangeCreditNote,
         }],
       })
       setBackupMessage(`${periodName} report PDF downloaded.`)
@@ -716,23 +701,23 @@ export default function DashboardPage({
     try {
       const { formatPdfMoney, generateBrandedPdf } = await import('../utils/pdfExport')
       const fullBills = await api.getAllBills()
-      const billsHandled = new Map(workers.map((worker) => [worker.id, 0]))
-      const workersByName = new Map(
-        workers.map((worker) => [worker.name.trim().toLowerCase(), worker]),
+      const fullProductBreakdown = [...productTotalsForBills(fullBills, stock, shopCategories).values()]
+        .sort((a, b) => b.quantity - a.quantity || b.income - a.income)
+      const fullCategoryBreakdown = categoryTotalsForBills(fullBills, stock, shopCategories)
+      const fullWorkerTotals = computeWorkerTotals(fullBills, workers, {
+        includeAllKnownWorkers: true,
+        includeZeroRows: true,
+      })
+      const fullWorkerBreakdown = fullWorkerTotals.filter((worker) =>
+        !isZeroBreakdownRow(worker.quantity, worker.income, worker.cost),
       )
-      const workersById = new Map(workers.map((worker) => [worker.id, worker]))
-      for (const bill of fullBills) {
-        const idsInBill = new Set<string>()
-        for (const item of bill.items) {
-          const worker = item.workerId
-            ? workersById.get(item.workerId)
-            : workersByName.get(item.workerName.trim().toLowerCase())
-          if (worker) idsInBill.add(worker.id)
-        }
-        for (const id of idsInBill) {
-          billsHandled.set(id, (billsHandled.get(id) ?? 0) + 1)
-        }
-      }
+      const fullWorkerTotalsById = new Map(
+        fullWorkerTotals.flatMap((worker) => worker.id ? [[worker.id, worker] as const] : []),
+      )
+      const unusedCredit = unusedExchangeCreditForBills(fullBills)
+      const exchangeCreditNote = unusedCredit > 0
+        ? `No cash refund — unused exchange credit: ${formatPdfMoney(unusedCredit)}`
+        : undefined
 
       const inventoryValue = stock.reduce(
         (total, item) => total + item.quantity * item.buyingPrice,
@@ -809,7 +794,7 @@ export default function DashboardPage({
             rows: workers.map((worker) => ({
               name: worker.name,
               details: 'Not recorded',
-              billsHandled: billsHandled.get(worker.id) ?? 0,
+              billsHandled: fullWorkerTotalsById.get(worker.id)?.billsHandled ?? 0,
             })),
           },
           {
@@ -837,17 +822,84 @@ export default function DashboardPage({
                 const paymentLabel = bill.is_exchange
                   ? `EXCHANGE (${bill.grandTotal === 0 ? 'NO PAY' : bill.paymentMethod.toUpperCase()}${bill.original_bill_number ? ` · Ref: ${bill.original_bill_number}` : ''})`
                   : bill.paymentMethod.toUpperCase()
+                const billWorkers = [...new Set([
+                  ...bill.items.map((item) => item.workerName.trim()),
+                  ...(bill.returned_items ?? []).map((item) => item.originalWorkerName?.trim() || 'Unassigned'),
+                ].filter(Boolean))]
+                const itemDescriptions = [
+                  ...(bill.returned_items ?? []).map((item) => `${item.item_name} (returned) × ${item.quantity}`),
+                  ...bill.items.map((item) => `${item.name} × ${item.quantity}`),
+                ]
                 return {
                   billNumber: bill.billNumber,
                   dateTime: formatBillDateTime(bill.createdAt),
                   paymentMethod: paymentLabel,
-                  worker: billWorkerNames(bill),
-                  items: bill.items.map((item) => `${item.name} × ${item.quantity}`).join(', '),
+                  worker: billWorkers.join(', ') || 'Unassigned',
+                  items: itemDescriptions.join(', '),
                   total: formatPdfMoney(bill.grandTotal),
                   commission: formatPdfMoney(commission),
                   netProfit: formatPdfMoney(bill.grandTotal - billCost - commission),
                 }
               }),
+            afterTable: exchangeCreditNote,
+          },
+          {
+            title: 'Section 4: Product Breakdown',
+            columns: [
+              { key: 'code', header: 'Code' },
+              { key: 'name', header: 'Product' },
+              { key: 'category', header: 'Category' },
+              { key: 'quantity', header: 'Net Qty', align: 'right' },
+              { key: 'income', header: 'Revenue (LKR)', align: 'right' },
+              { key: 'cost', header: 'Cost (LKR)', align: 'right' },
+              { key: 'profit', header: 'Net Profit (LKR)', align: 'right' },
+            ],
+            rows: fullProductBreakdown.map((product) => ({
+              code: product.code,
+              name: product.name,
+              category: product.category,
+              quantity: product.quantity,
+              income: formatPdfMoney(product.income),
+              cost: formatPdfMoney(product.cost),
+              profit: formatPdfMoney(product.profit),
+            })),
+            afterTable: exchangeCreditNote,
+          },
+          {
+            title: 'Section 5: Category Breakdown',
+            columns: [
+              { key: 'category', header: 'Category' },
+              { key: 'quantity', header: 'Net Qty', align: 'right' },
+              { key: 'income', header: 'Revenue (LKR)', align: 'right' },
+              { key: 'cost', header: 'Cost (LKR)', align: 'right' },
+              { key: 'profit', header: 'Net Profit (LKR)', align: 'right' },
+            ],
+            rows: fullCategoryBreakdown.map((category) => ({
+              category: category.category,
+              quantity: category.quantity,
+              income: formatPdfMoney(category.income),
+              cost: formatPdfMoney(category.cost),
+              profit: formatPdfMoney(category.profit),
+            })),
+            afterTable: exchangeCreditNote,
+          },
+          {
+            title: 'Section 6: Worker Breakdown',
+            columns: [
+              { key: 'name', header: 'Worker' },
+              { key: 'quantity', header: 'Net Qty', align: 'right' },
+              { key: 'income', header: 'Revenue (LKR)', align: 'right' },
+              { key: 'cost', header: 'Cost (LKR)', align: 'right' },
+              { key: 'profit', header: 'Net Profit (LKR)', align: 'right' },
+            ],
+            rows: fullWorkerBreakdown.map((worker) => ({
+              name: worker.name,
+              quantity: worker.quantity,
+              income: formatPdfMoney(worker.income),
+              cost: formatPdfMoney(worker.cost),
+              profit: formatPdfMoney(worker.profit),
+            })),
+            afterTable: exchangeCreditNote,
           },
         ],
       })
@@ -1119,26 +1171,35 @@ export default function DashboardPage({
         </div>
         <div className="table-scroll">
           <table className="data-table dashboard-table worker-performance-table">
-            <thead><tr><th>WORKER NAME</th><th>PIECES SOLD</th><th>TOTAL SALES INCOME</th><th>NET PROFIT</th><th>CONTRIBUTION</th></tr></thead>
+            <thead><tr><th>WORKER NAME</th><th>PIECES SOLD</th><th>TOTAL SALES INCOME</th><th>TOTAL COST</th><th>NET PROFIT</th><th>CONTRIBUTION</th></tr></thead>
             <tbody>
               {workerTotals.map((worker) => (
-                <tr key={worker.name}>
+                <tr
+                  key={worker.key}
+                  className={worker.quantity < 0 || worker.income < 0 || worker.cost < 0 ? 'breakdown-negative-row' : ''}
+                >
                   <td><span className="dashboard-worker"><span className="worker-avatar">{worker.name.slice(0, 1)}</span><strong>{worker.name}</strong></span></td>
-                  <td>{worker.quantity}</td>
-                  <td className="table-money">{formatMoney(worker.income)}</td>
+                  <td className={worker.quantity < 0 ? 'negative-money' : ''}>{worker.quantity}</td>
+                  <td className={worker.income < 0 ? 'negative-money' : 'table-money'}>{formatMoney(worker.income)}</td>
+                  <td className={worker.cost < 0 ? 'negative-money' : 'table-money'}>{formatMoney(worker.cost)}</td>
                   <td className={worker.profit < 0 ? 'negative-money' : 'table-money'}>{formatMoney(worker.profit)}</td>
                   <td>
                     <div className="contribution-cell">
-                      <div className="contribution-track"><span style={{ width: `${worker.share}%` }} /></div>
+                      <div className="contribution-track"><span style={{ width: `${Math.min(100, Math.max(0, worker.share))}%` }} /></div>
                       <strong>{worker.share.toFixed(1)}%</strong>
                     </div>
                   </td>
                 </tr>
               ))}
-              {workerTotals.length === 0 && <tr><td className="dashboard-empty" colSpan={5}>No workers have been recorded.</td></tr>}
+              {workerTotals.length === 0 && <tr><td className="dashboard-empty" colSpan={6}>No workers have been recorded.</td></tr>}
             </tbody>
           </table>
         </div>
+        {unusedCredit > 0 && (
+          <p className="exchange-credit-note">
+            No cash refund — unused exchange credit: {formatMoney(unusedCredit)}.
+          </p>
+        )}
       </section>
 
       <div className="dashboard-two-column">
@@ -1148,26 +1209,40 @@ export default function DashboardPage({
           </div>
           <div className="table-scroll">
             <table className="data-table dashboard-table product-table">
-              <thead><tr><th>PRODUCT</th><th>UNITS</th><th>INCOME</th><th>NET PROFIT</th></tr></thead>
+              <thead><tr><th>PRODUCT</th><th>UNITS</th><th>INCOME</th><th>COST</th><th>NET PROFIT</th></tr></thead>
               <tbody>
-                {products.slice(0, 8).map((product, index) => (
-                  <tr key={product.code} className={index === 0 ? 'best-row' : ''}>
+                {visibleProducts.map((product, index) => (
+                  <tr
+                    key={product.code}
+                    className={[
+                      index === 0 && product.quantity > 0 ? 'best-row' : '',
+                      product.quantity < 0 || product.income < 0 || product.cost < 0
+                        ? 'breakdown-negative-row'
+                        : '',
+                    ].filter(Boolean).join(' ')}
+                  >
                     <td>
                       <div className="ranked-product">
-                        <span className={`rank-number ${index === 0 ? 'rank-best' : ''}`}>{String(index + 1).padStart(2, '0')}</span>
+                        <span className={`rank-number ${index === 0 && product.quantity > 0 ? 'rank-best' : ''}`}>{String(index + 1).padStart(2, '0')}</span>
                         <div><strong>{product.name}</strong><small>{product.code} · {product.category}</small></div>
-                        {index === 0 && <span className="best-badge">#1 BEST</span>}
+                        {index === 0 && product.quantity > 0 && <span className="best-badge">#1 BEST</span>}
                       </div>
                     </td>
-                    <td>{product.quantity}</td>
-                    <td className="table-money">{formatMoney(product.income)}</td>
+                    <td className={product.quantity < 0 ? 'negative-money' : ''}>{product.quantity}</td>
+                    <td className={product.income < 0 ? 'negative-money' : 'table-money'}>{formatMoney(product.income)}</td>
+                    <td className={product.cost < 0 ? 'negative-money' : 'table-money'}>{formatMoney(product.cost)}</td>
                     <td className={product.profit < 0 ? 'negative-money' : 'table-money'}>{formatMoney(product.profit)}</td>
                   </tr>
                 ))}
-                {products.length === 0 && <tr><td className="dashboard-empty" colSpan={4}>No products sold in this period.</td></tr>}
+                {products.length === 0 && <tr><td className="dashboard-empty" colSpan={5}>No products sold in this period.</td></tr>}
               </tbody>
             </table>
           </div>
+          {unusedCredit > 0 && (
+            <p className="exchange-credit-note">
+              No cash refund — unused exchange credit: {formatMoney(unusedCredit)}.
+            </p>
+          )}
         </section>
 
         <section className="dashboard-section panel">
@@ -1177,20 +1252,32 @@ export default function DashboardPage({
           <div className="category-performance-list">
             {categories.map((category, index) => {
               const share = totals.quantity > 0 ? (category.quantity / totals.quantity) * 100 : 0
+              const isNegative =
+                category.quantity < 0 || category.income < 0 || category.cost < 0
               return (
-                <div className={`category-performance ${index === 0 && category.quantity > 0 ? 'category-top' : ''}`} key={category.category}>
+                <div className={`category-performance ${index === 0 && category.quantity > 0 ? 'category-top' : ''} ${isNegative ? 'category-performance-negative' : ''}`} key={category.category}>
                   <div className="category-performance-heading">
                     <strong>{category.category}</strong>
                     {index === 0 && category.quantity > 0 && <span className="best-badge">#1 TOP</span>}
-                    <span className="category-units">{category.quantity} pcs</span>
+                    <span className={`category-units ${category.quantity < 0 ? 'negative-money' : ''}`}>{category.quantity} pcs</span>
                   </div>
-                  <div className="category-share-track"><span style={{ width: `${share}%` }} /></div>
-                  <div className="category-financials"><span>Income <strong>{formatMoney(category.income)}</strong></span><span>Net Profit <strong>{formatMoney(category.profit)}</strong></span><small>{share.toFixed(1)}% share</small></div>
+                  <div className="category-share-track"><span style={{ width: `${Math.min(100, Math.max(0, share))}%` }} /></div>
+                  <div className="category-financials">
+                    <span>Income <strong className={category.income < 0 ? 'negative-money' : ''}>{formatMoney(category.income)}</strong></span>
+                    <span>Cost <strong className={category.cost < 0 ? 'negative-money' : ''}>{formatMoney(category.cost)}</strong></span>
+                    <span>Net Profit <strong className={category.profit < 0 ? 'negative-money' : ''}>{formatMoney(category.profit)}</strong></span>
+                    <small>{share.toFixed(1)}% share</small>
+                  </div>
                 </div>
               )
             })}
           </div>
           {topCategory && topCategory.quantity > 0 && <p className="category-leader-note">Leading category: <strong>{topCategory.category}</strong> · {topCategory.quantity} pieces</p>}
+          {unusedCredit > 0 && (
+            <p className="exchange-credit-note">
+              No cash refund — unused exchange credit: {formatMoney(unusedCredit)}.
+            </p>
+          )}
         </section>
       </div>
 

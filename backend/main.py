@@ -13,7 +13,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
-from sqlalchemy import func, select, text
+from sqlalchemy import func, or_, select, text
 from sqlalchemy.exc import IntegrityError, OperationalError, SQLAlchemyError
 from sqlalchemy.orm import Session, selectinload
 
@@ -662,7 +662,167 @@ def compute_original_bill_return_state(
     return state
 
 
-def serialize_bill(bill: Bill) -> BillResponse:
+def enrich_bill_return_items(
+    db: Session, shop_id: int, bills: List[Bill]
+) -> dict[int, dict[str, object]]:
+    """Batch-load original category and worker info for returned items (shop-scoped)."""
+    all_returns = [
+        ret for bill in bills for ret in (bill.returned_items or [])
+    ]
+    if not all_returns:
+        return {}
+
+    # 1. Batch-load matching original BillItem rows scoped to shop_id
+    orig_item_ids = {
+        ret.original_bill_item_id
+        for ret in all_returns
+        if ret.original_bill_item_id is not None
+    }
+    orig_bill_ids = {
+        ret.original_bill_id
+        for ret in all_returns
+        if ret.original_bill_id is not None
+    }
+    orig_by_id: dict[int, BillItem] = {}
+    orig_by_bill_and_code: dict[tuple[int, str], BillItem] = {}
+    if orig_item_ids or orig_bill_ids:
+        filters = []
+        if orig_item_ids:
+            filters.append(BillItem.id.in_(orig_item_ids))
+        if orig_bill_ids:
+            filters.append(BillItem.bill_id.in_(orig_bill_ids))
+        matched_orig_items = (
+            db.query(BillItem)
+            .join(Bill, Bill.id == BillItem.bill_id)
+            .filter(Bill.shop_id == shop_id, or_(*filters))
+            .order_by(BillItem.id)
+            .all()
+        )
+        for item in matched_orig_items:
+            orig_by_id[item.id] = item
+            key = (item.bill_id, normalize_item_code(item.item_code))
+            orig_by_bill_and_code.setdefault(key, item)
+
+    # Resolve original BillItem per return row and collect stock fallback keys
+    resolved_orig: dict[int, BillItem | None] = {}
+    fallback_stock_ids: set[int] = set()
+    fallback_stock_codes: set[str] = set()
+    for ret in all_returns:
+        norm_code = normalize_item_code(ret.item_code)
+        orig_item = (
+            orig_by_id.get(ret.original_bill_item_id)
+            if ret.original_bill_item_id is not None
+            else None
+        )
+        if (
+            orig_item is not None
+            and ret.original_bill_id is not None
+            and orig_item.bill_id != ret.original_bill_id
+        ):
+            orig_item = None
+        if orig_item is None and ret.original_bill_id is not None:
+            orig_item = orig_by_bill_and_code.get((ret.original_bill_id, norm_code))
+        resolved_orig[ret.id] = orig_item
+        if not (orig_item and orig_item.category and orig_item.category.strip()):
+            if ret.stock_item_id is not None:
+                fallback_stock_ids.add(ret.stock_item_id)
+            if norm_code:
+                fallback_stock_codes.add(norm_code.lower())
+
+    # 2. Batch-load StockItem rows (shop-scoped) only if any category is missing
+    stock_by_id: dict[int, StockItem] = {}
+    stock_by_code: dict[str, StockItem] = {}
+    if fallback_stock_ids or fallback_stock_codes:
+        stock_filters = []
+        if fallback_stock_ids:
+            stock_filters.append(StockItem.id.in_(fallback_stock_ids))
+        if fallback_stock_codes:
+            stock_filters.append(func.lower(StockItem.code).in_(fallback_stock_codes))
+        matched_stock = (
+            db.query(StockItem)
+            .filter(StockItem.shop_id == shop_id, or_(*stock_filters))
+            .all()
+        )
+        for item in matched_stock:
+            stock_by_id[item.id] = item
+            stock_by_code.setdefault(normalize_item_code(item.code), item)
+
+    # 3. Batch-load ShopCategory rows (shop-scoped) for 2-letter prefix fallback
+    need_prefix_fallback = False
+    for ret in all_returns:
+        norm_code = normalize_item_code(ret.item_code)
+        orig_item = resolved_orig.get(ret.id)
+        stock_item = (
+            stock_by_id.get(ret.stock_item_id)
+            if ret.stock_item_id is not None
+            else None
+        ) or stock_by_code.get(norm_code)
+        has_cat = bool(
+            (orig_item and orig_item.category and orig_item.category.strip())
+            or (stock_item and stock_item.category and stock_item.category.strip())
+        )
+        if not has_cat:
+            need_prefix_fallback = True
+            break
+
+    category_by_prefix: dict[str, str] = {}
+    if need_prefix_fallback:
+        for cat in (
+            db.query(ShopCategory)
+            .filter(ShopCategory.shop_id == shop_id)
+            .all()
+        ):
+            prefix = (cat.code_prefix or "").strip().lower()
+            if prefix:
+                category_by_prefix[prefix] = cat.name
+
+    enrichment: dict[int, dict[str, object]] = {}
+    for ret in all_returns:
+        norm_code = normalize_item_code(ret.item_code)
+        orig_item = resolved_orig.get(ret.id)
+        stock_item = (
+            stock_by_id.get(ret.stock_item_id)
+            if ret.stock_item_id is not None
+            else None
+        ) or stock_by_code.get(norm_code)
+        orig_cat = (
+            orig_item.category.strip()
+            if orig_item and orig_item.category and orig_item.category.strip()
+            else None
+        )
+        stock_cat = (
+            stock_item.category.strip()
+            if stock_item and stock_item.category and stock_item.category.strip()
+            else None
+        )
+        prefix_cat = (
+            category_by_prefix.get(norm_code[:2].lower())
+            if len(norm_code) >= 2
+            else None
+        )
+        original_worker_id = (
+            orig_item.worker_id
+            if orig_item and orig_item.worker_id is not None
+            else None
+        )
+        original_worker_name = (
+            orig_item.worker_name.strip()
+            if orig_item and orig_item.worker_name and orig_item.worker_name.strip()
+            else "Unassigned"
+        )
+        enrichment[ret.id] = {
+            "category": orig_cat or stock_cat or prefix_cat or "Uncategorized",
+            "original_worker_id": original_worker_id,
+            "original_worker_name": original_worker_name,
+        }
+    return enrichment
+
+
+def serialize_bill(
+    bill: Bill,
+    return_enrichment: dict[int, dict[str, object]] | None = None,
+) -> BillResponse:
+    enrichment = return_enrichment or {}
     return BillResponse(
         id=bill.id,
         bill_number=bill.bill_number,
@@ -705,6 +865,9 @@ def serialize_bill(bill: Bill) -> BillResponse:
                 line_total=ret.line_total,
                 original_bill_id=ret.original_bill_id,
                 original_bill_item_id=ret.original_bill_item_id,
+                category=enrichment.get(ret.id, {}).get("category"),
+                original_worker_id=enrichment.get(ret.id, {}).get("original_worker_id"),
+                original_worker_name=enrichment.get(ret.id, {}).get("original_worker_name"),
             )
             for ret in (bill.returned_items or [])
         ],
@@ -997,7 +1160,8 @@ def list_bills(
         .limit(limit)
         .all()
     )
-    return [serialize_bill(bill) for bill in bills]
+    enrichment = enrich_bill_return_items(db, current_shop.id, bills)
+    return [serialize_bill(bill, enrichment) for bill in bills]
 
 
 @app.get("/api/bills/return-lookup/{bill_number_input}", response_model=ReturnLookupResponse)
@@ -1363,7 +1527,8 @@ def create_exchange_bill(
             )
             .first()
         )
-        return serialize_bill(saved_bill)
+        enrichment = enrich_bill_return_items(db, current_shop.id, [saved_bill])
+        return serialize_bill(saved_bill, enrichment)
     except HTTPException:
         db.rollback()
         raise
@@ -1699,7 +1864,8 @@ def update_bill(
             )
             .first()
         )
-        return serialize_bill(updated_bill)
+        enrichment = enrich_bill_return_items(db, current_shop.id, [updated_bill])
+        return serialize_bill(updated_bill, enrichment)
     except HTTPException:
         db.rollback()
         raise

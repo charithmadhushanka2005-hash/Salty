@@ -50,6 +50,9 @@ export interface BillReturnItem {
   line_total: number
   original_bill_id?: number | null
   original_bill_item_id?: number | null
+  category?: string | null
+  originalWorkerId?: number | null
+  originalWorkerName?: string | null
 }
 
 export interface ReturnLookupItem {

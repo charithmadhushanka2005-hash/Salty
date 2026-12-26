@@ -1,6 +1,11 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import * as api from '../api'
 import type { Bill, Worker } from '../types'
+import {
+  computeWorkerTotals,
+  isZeroBreakdownRow,
+  unusedExchangeCreditForBills,
+} from '../utils/breakdowns'
 
 interface WorkersPageProps {
   shopName: string
@@ -62,38 +67,30 @@ export default function WorkersPage({
     return () => controller.abort()
   }, [])
 
-  const workerSales = useMemo(() => {
-    const totals = new Map(workers.map((worker) => [
-      worker.id,
-      { quantity: 0, income: 0, billsHandled: 0 },
-    ]))
-    const workersById = new Map(workers.map((worker) => [worker.id, worker]))
-    const workersByName = new Map(
-      workers.map((worker) => [worker.name.trim().toLowerCase(), worker]),
-    )
-    for (const bill of allBills) {
-      const workerIdsInBill = new Set<string>()
-      for (const item of bill.items) {
-        const worker = item.workerId
-          ? workersById.get(item.workerId)
-          : workersByName.get(item.workerName?.trim().toLowerCase() ?? '')
-        if (!worker) continue
-        const total = totals.get(worker.id)!
-        total.quantity += item.quantity
-        total.income += item.sellingPrice * item.quantity
-        workerIdsInBill.add(worker.id)
-      }
-      for (const workerId of workerIdsInBill) {
-        const total = totals.get(workerId)
-        if (total) total.billsHandled += 1
-      }
-    }
-    return totals
-  }, [allBills, workers])
+  const workerTotals = useMemo(
+    () => computeWorkerTotals(allBills, workers, {
+      includeAllKnownWorkers: true,
+      includeZeroRows: true,
+    }),
+    [allBills, workers],
+  )
+  const workerSales = useMemo(
+    () => new Map(
+      workerTotals.flatMap((worker) => worker.id ? [[worker.id, worker] as const] : []),
+    ),
+    [workerTotals],
+  )
+  const unusedCredit = useMemo(
+    () => unusedExchangeCreditForBills(allBills),
+    [allBills],
+  )
 
   async function downloadWorkersPdf() {
     try {
-      const { generateBrandedPdf } = await import('../utils/pdfExport')
+      const { formatPdfMoney, generateBrandedPdf } = await import('../utils/pdfExport')
+      const exchangeCreditNote = unusedCredit > 0
+        ? `No cash refund — unused exchange credit: ${formatPdfMoney(unusedCredit)}`
+        : undefined
       generateBrandedPdf({
         shopName,
         ownerName,
@@ -119,6 +116,25 @@ export default function WorkersPage({
             details: 'Not recorded',
             billsHandled: workerSales.get(worker.id)?.billsHandled ?? 0,
           })),
+        }, {
+          title: 'Worker Sales Breakdown',
+          columns: [
+            { key: 'name', header: 'Worker Name' },
+            { key: 'quantity', header: 'Net Pieces', align: 'right' },
+            { key: 'income', header: 'Revenue (LKR)', align: 'right' },
+            { key: 'cost', header: 'Cost (LKR)', align: 'right' },
+            { key: 'profit', header: 'Net Profit (LKR)', align: 'right' },
+          ],
+          rows: workerTotals.filter((worker) =>
+            !isZeroBreakdownRow(worker.quantity, worker.income, worker.cost),
+          ).map((worker) => ({
+            name: worker.name,
+            quantity: worker.quantity,
+            income: formatPdfMoney(worker.income),
+            cost: formatPdfMoney(worker.cost),
+            profit: formatPdfMoney(worker.profit),
+          })),
+          afterTable: exchangeCreditNote,
         }],
       })
       setPdfError('')
@@ -271,14 +287,16 @@ export default function WorkersPage({
               <tr>
                 <th>#</th>
                 <th>WORKER NAME</th>
-                <th>TOTAL ITEMS SOLD</th>
-                <th>TOTAL SALES INCOME</th>
+                <th>NET ITEMS SOLD</th>
+                <th>NET SALES INCOME</th>
+                <th>NET COST</th>
+                <th>NET PROFIT</th>
                 <th className="workers-actions-heading">ACTIONS</th>
               </tr>
             </thead>
             <tbody>
               {workers.map((worker, index) => {
-                const sales = workerSales.get(worker.id) ?? { quantity: 0, income: 0 }
+                const sales = workerSales.get(worker.id)
                 const isEditing = editingId === worker.id
                 return (
                   <tr key={worker.id}>
@@ -305,8 +323,18 @@ export default function WorkersPage({
                         </span>
                       )}
                     </td>
-                    <td>{sales.quantity} {sales.quantity === 1 ? 'piece' : 'pieces'}</td>
-                    <td className="worker-income">{formatMoney(sales.income)}</td>
+                    <td className={sales && sales.quantity < 0 ? 'negative-money' : ''}>
+                      {sales?.quantity ?? 0} {(sales?.quantity ?? 0) === 1 ? 'piece' : 'pieces'}
+                    </td>
+                    <td className={sales && sales.income < 0 ? 'negative-money' : 'worker-income'}>
+                      {formatMoney(sales?.income ?? 0)}
+                    </td>
+                    <td className={sales && sales.cost < 0 ? 'negative-money' : ''}>
+                      {formatMoney(sales?.cost ?? 0)}
+                    </td>
+                    <td className={sales && sales.profit < 0 ? 'negative-money' : ''}>
+                      {formatMoney(sales?.profit ?? 0)}
+                    </td>
                     <td>
                       <div className="worker-row-actions">
                         {isEditing ? (
@@ -346,7 +374,7 @@ export default function WorkersPage({
               })}
               {workers.length === 0 && (
                 <tr>
-                  <td className="empty-table" colSpan={5}>No active workers yet. Add a worker above to enable checkout assignments.</td>
+                  <td className="empty-table" colSpan={7}>No active workers yet. Add a worker above to enable checkout assignments.</td>
                 </tr>
               )}
             </tbody>
@@ -356,6 +384,11 @@ export default function WorkersPage({
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v5m0-8h.01" /></svg>
           Deleting a worker only removes them from the active list. Their name and sales history remain on saved bills.
         </div>
+        {unusedCredit > 0 && (
+          <p className="exchange-credit-note">
+            No cash refund — unused exchange credit: {formatMoney(unusedCredit)}.
+          </p>
+        )}
       </section>
     </div>
   )

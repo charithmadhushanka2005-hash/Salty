@@ -154,6 +154,9 @@ class BillReturnItemResponse(BaseModel):
     line_total: float
     original_bill_id: Optional[int] = None
     original_bill_item_id: Optional[int] = None
+    category: Optional[str] = None
+    original_worker_id: Optional[int] = None
+    original_worker_name: Optional[str] = None
 
 
 class ReturnLookupItem(BaseModel):

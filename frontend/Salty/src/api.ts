@@ -233,6 +233,21 @@ interface ApiBillItem {
   row_total: number
 }
 
+interface ApiBillReturnItem {
+  id: number
+  item_code: string
+  item_name: string
+  quantity: number
+  unit_price: number
+  buying_price: number
+  line_total: number
+  original_bill_id?: number | null
+  original_bill_item_id?: number | null
+  category?: string | null
+  original_worker_id?: number | null
+  original_worker_name?: string | null
+}
+
 interface ApiBill {
   id: number
   bill_number: string
@@ -249,7 +264,7 @@ interface ApiBill {
   original_bill_number?: string | null
   return_credit_amount?: number
   new_items_total?: number
-  returned_items?: BillReturnItem[]
+  returned_items?: ApiBillReturnItem[]
 }
 
 export interface SaleRequest {
@@ -386,6 +401,23 @@ function mapBillItem(item: ApiBillItem): BillLineItem {
   }
 }
 
+function mapBillReturnItem(item: ApiBillReturnItem): BillReturnItem {
+  return {
+    id: item.id,
+    item_code: item.item_code,
+    item_name: item.item_name,
+    quantity: item.quantity,
+    unit_price: item.unit_price,
+    buying_price: item.buying_price,
+    line_total: item.line_total,
+    original_bill_id: item.original_bill_id ?? null,
+    original_bill_item_id: item.original_bill_item_id ?? null,
+    category: item.category ?? null,
+    originalWorkerId: item.original_worker_id ?? null,
+    originalWorkerName: item.original_worker_name ?? null,
+  }
+}
+
 function mapBill(bill: ApiBill): Bill {
   return {
     id: bill.id,
@@ -403,7 +435,7 @@ function mapBill(bill: ApiBill): Bill {
     original_bill_number: bill.original_bill_number ?? null,
     return_credit_amount: bill.return_credit_amount ?? 0,
     new_items_total: bill.new_items_total ?? bill.grand_total,
-    returned_items: bill.returned_items ?? [],
+    returned_items: (bill.returned_items ?? []).map(mapBillReturnItem),
   }
 }
 
