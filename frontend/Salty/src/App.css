@@ -5151,13 +5151,55 @@ select:focus {
   background: #7dd3fc !important;
 }
 
+.completed-action-edit {
+  border: 1px solid #d97706 !important;
+  background: #b45309 !important;
+  color: #fff !important;
+}
+
+.completed-action-edit:hover {
+  background: #92400e !important;
+}
+
+.sale-edit-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  order: -2;
+  gap: 12px;
+  grid-column: 1 / -1;
+  padding: 11px 14px;
+  border: 1px solid #f59e0b;
+  border-radius: 10px;
+  background: #fffbeb;
+  color: #92400e;
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.sale-edit-banner .button {
+  min-height: 44px;
+  flex: 0 0 auto;
+  border: 1px solid #d97706;
+  color: #92400e;
+}
+
 @media (min-width: 640px) {
   .completed-bill-actions {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
 
 @media (max-width: 520px) {
+  .completed-bill-actions {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .sale-edit-banner {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
   .completed-bill-backdrop {
     padding: 9px;
   }

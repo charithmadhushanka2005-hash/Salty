@@ -36,7 +36,7 @@ function createRow(workerId: string): DraftRow {
   return {
     id: `${Date.now()}-${Math.random()}`,
     itemCode: '',
-    quantity: '',
+    quantity: '1',
     sellingPrice: '',
     workerId,
   }
@@ -112,6 +112,7 @@ export default function SellingPage({
   const [rows, setRows] = useState<DraftRow[]>([createRow(initialWorker)])
   const [errors, setErrors] = useState<Record<string, RowErrors>>({})
   const [receipt, setReceipt] = useState<Bill | null>(null)
+  const [editingBill, setEditingBill] = useState<Bill | null>(null)
   const [submitError, setSubmitError] = useState('')
   const [reportError, setReportError] = useState('')
   const [savingBill, setSavingBill] = useState(false)
@@ -123,6 +124,14 @@ export default function SellingPage({
     () => new Map(stock.map((item) => [item.code.toLowerCase(), item])),
     [stock],
   )
+  const originalQuantitiesByCode = useMemo(() => {
+    const quantities = new Map<string, number>()
+    for (const item of editingBill?.items ?? []) {
+      const code = item.code.toLowerCase()
+      quantities.set(code, (quantities.get(code) ?? 0) + item.quantity)
+    }
+    return quantities
+  }, [editingBill])
   const categoryNames = useMemo(
     () => new Map(categories.map((category) => [category.name.toLowerCase(), category.name])),
     [categories],
@@ -149,7 +158,13 @@ export default function SellingPage({
     setCompletedBill(null)
     setCompletedCustomerPhone('')
     setReportError('')
-  }, [])
+    setCustomerName('')
+    setCustomerPhone('')
+    setPaymentMethod('cash')
+    setRows([createRow(defaultWorkerId)])
+    setErrors({})
+    setSubmitError('')
+  }, [defaultWorkerId])
 
   useEffect(() => {
     const refreshToday = () => {
@@ -210,6 +225,10 @@ export default function SellingPage({
     return stockByCode.get(code.trim().toLowerCase())
   }
 
+  function getAvailableQuantity(item: StockItem) {
+    return item.quantity + (originalQuantitiesByCode.get(item.code.toLowerCase()) ?? 0)
+  }
+
   function updateRow(rowId: string, field: keyof Omit<DraftRow, 'id'>, value: string) {
     setRows((current) => current.map((row) => row.id === rowId ? { ...row, [field]: value } : row))
     setErrors((current) => {
@@ -229,7 +248,14 @@ export default function SellingPage({
   async function generateBill(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const nextErrors: Record<string, RowErrors> = {}
-    const resolved = rows.map((row) => {
+    const normalizedRows = rows.map((row) => {
+      const quantity = Number(row.quantity)
+      return !row.quantity.trim() || (Number.isFinite(quantity) && quantity < 1)
+        ? { ...row, quantity: '1' }
+        : row
+    })
+    setRows(normalizedRows)
+    const resolved = normalizedRows.map((row) => {
       const workerId = workers.some((worker) => worker.id === row.workerId)
         ? row.workerId
         : defaultWorkerId
@@ -266,9 +292,9 @@ export default function SellingPage({
     }
 
     for (const entry of resolved) {
-      if (entry.item && requestedByItem.get(entry.item.id)! > entry.item.quantity) {
+      if (entry.item && requestedByItem.get(entry.item.id)! > getAvailableQuantity(entry.item)) {
         nextErrors[entry.row.id].quantity =
-          `Combined quantity exceeds available stock (${entry.item.quantity}).`
+          `Combined quantity exceeds available stock (${getAvailableQuantity(entry.item)}).`
       }
     }
 
@@ -276,20 +302,30 @@ export default function SellingPage({
     if (Object.values(nextErrors).some((rowErrors) => Object.keys(rowErrors).length > 0)) return
 
     setSavingBill(true)
+    setSubmitError('')
     try {
-      const bill = await api.createBill(
-        customerName.trim(),
-        customerPhone.trim(),
-        paymentMethod,
-        resolved.map(({ row, item, quantity, price }) => ({
+      const payload = {
+        customer_name: customerName.trim(),
+        customer_phone: customerPhone.trim(),
+        payment_method: paymentMethod,
+        items: resolved.map(({ row, item, quantity, price }) => ({
           item_code: item!.code,
           quantity,
           selling_price: price,
           worker_id: row.workerId,
         })),
-      )
+      }
+      const bill = editingBill
+        ? await api.updateBill(editingBill.id, payload)
+        : await api.createBill(
+          payload.customer_name,
+          payload.customer_phone,
+          payload.payment_method,
+          payload.items,
+        )
       setCompletedBill(bill)
-      setCompletedCustomerPhone(customerPhone.trim())
+      setCompletedCustomerPhone(bill.customerPhone ?? '')
+      setEditingBill(null)
       setCustomerName('')
       setCustomerPhone('')
       setPaymentMethod('cash')
@@ -306,6 +342,40 @@ export default function SellingPage({
     } finally {
       setSavingBill(false)
     }
+  }
+
+  function startEditingBill(bill: Bill) {
+    setEditingBill(bill)
+    setCompletedBill(null)
+    setCustomerName(bill.customerName)
+    setCustomerPhone(completedCustomerPhone)
+    setPaymentMethod(bill.paymentMethod)
+    const firstWorkerId = bill.items[0]?.workerId ?? defaultWorkerId
+    setDefaultWorkerId(firstWorkerId)
+    setRows(bill.items.map((item) => ({
+      id: `${Date.now()}-${Math.random()}`,
+      itemCode: item.code,
+      quantity: String(item.quantity),
+      sellingPrice: String(item.sellingPrice),
+      workerId: item.workerId ?? firstWorkerId,
+    })))
+    setErrors({})
+    setSubmitError('')
+    setReportError('')
+  }
+
+  function cancelBillEdit() {
+    if (!editingBill) return
+    const savedBill = editingBill
+    setEditingBill(null)
+    setCustomerName('')
+    setCustomerPhone('')
+    setPaymentMethod('cash')
+    setRows([createRow(defaultWorkerId)])
+    setErrors({})
+    setSubmitError('')
+    setCompletedCustomerPhone(savedBill.customerPhone ?? '')
+    setCompletedBill(savedBill)
   }
 
   async function handleDownloadSalesPdf() {
@@ -434,6 +504,12 @@ export default function SellingPage({
 
       <form className="sale-layout" onSubmit={generateBill} noValidate>
         {submitError && <p className="form-error sale-submit-error" role="alert">{submitError}</p>}
+        {editingBill && (
+          <div className="sale-edit-banner" role="status">
+            <span>Editing {editingBill.billNumber} — make changes below and click Save Changes</span>
+            <button type="button" className="button" onClick={cancelBillEdit}>Cancel Edit</button>
+          </div>
+        )}
         <div className="sale-main">
           <section className="panel sale-details">
             <div className="section-title">
@@ -509,7 +585,13 @@ export default function SellingPage({
                             className={`table-input code-input ${rowErrors.itemCode ? 'input-error' : ''}`}
                             list="stock-item-codes"
                             value={row.itemCode}
-                            onChange={(event) => updateRow(row.id, 'itemCode', event.target.value)}
+                            onChange={(event) => {
+                              const itemCode = event.target.value
+                              updateRow(row.id, 'itemCode', itemCode)
+                              if (itemCode !== row.itemCode) {
+                                updateRow(row.id, 'quantity', '1')
+                              }
+                            }}
                             placeholder="e.g. sh001"
                             aria-label="Item code"
                             autoComplete="off"
@@ -533,9 +615,15 @@ export default function SellingPage({
                               step="1"
                               value={row.quantity}
                               onChange={(event) => updateRow(row.id, 'quantity', event.target.value)}
+                              onBlur={() => {
+                                const quantity = Number(row.quantity)
+                                if (!row.quantity.trim() || (Number.isFinite(quantity) && quantity < 1)) {
+                                  updateRow(row.id, 'quantity', '1')
+                                }
+                              }}
                               aria-label="Quantity"
                             />
-                            <span className="available-stock">{item ? `${item.quantity} available` : '—'}</span>
+                            <span className="available-stock">{item ? `${getAvailableQuantity(item)} available` : '—'}</span>
                           </div>
                           {rowErrors.quantity && <small className="field-error">{rowErrors.quantity}</small>}
                         </td>
@@ -593,7 +681,7 @@ export default function SellingPage({
             </div>
             <datalist id="stock-item-codes">
               {stock.map((item) => (
-                <option key={item.id} value={item.code}>{item.name} — {item.quantity} available</option>
+                <option key={item.id} value={item.code}>{item.name} — {getAvailableQuantity(item)} available</option>
               ))}
             </datalist>
             <button type="button" className="button button-add-line" onClick={() => setRows((current) => [...current, createRow(defaultWorkerId)])}>
@@ -645,7 +733,7 @@ export default function SellingPage({
             </p>
           )}
           <button type="submit" className="button button-primary generate-button" disabled={workers.length === 0 || stock.length === 0 || savingBill || completedBill !== null}>
-            {savingBill ? 'Saving bill...' : 'Complete Bill'} <span>→</span>
+            {savingBill ? 'Saving bill...' : editingBill ? 'Save Changes' : 'Complete Bill'} <span>→</span>
           </button>
           <div className="secure-note">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3m-4 4v3" /></svg>
@@ -917,6 +1005,13 @@ export default function SellingPage({
                   onClick={() => handleDownloadBillPdf(completedBill)}
                 >
                   Download PDF
+                </button>
+                <button
+                  type="button"
+                  className="button completed-action-edit"
+                  onClick={() => startEditingBill(completedBill)}
+                >
+                  Edit Bill
                 </button>
                 <button
                   type="button"

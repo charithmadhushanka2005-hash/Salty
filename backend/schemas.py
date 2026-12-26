@@ -92,6 +92,20 @@ class BillCreate(BaseModel):
     items: List[SaleItemCreate] = Field(min_length=1)
 
 
+class SaleItemUpdate(BaseModel):
+    item_code: str = Field(min_length=1)
+    quantity: int
+    selling_price: float = Field(gt=0, allow_inf_nan=False)
+    worker_id: Optional[int] = Field(default=None, gt=0)
+
+
+class BillUpdate(BaseModel):
+    customer_name: Optional[str] = Field(default=None, max_length=200)
+    customer_phone: Optional[str] = Field(default=None, max_length=30)
+    payment_method: Literal["cash", "card"]
+    items: List[SaleItemUpdate] = Field(default_factory=list)
+
+
 class BillItemResponse(BaseModel):
     id: int
     stock_item_id: int

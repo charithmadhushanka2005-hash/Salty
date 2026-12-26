@@ -228,6 +228,7 @@ interface ApiBillItem {
 }
 
 interface ApiBill {
+  id: number
   bill_number: string
   created_at: string
   customer_name: string
@@ -375,6 +376,7 @@ function mapBillItem(item: ApiBillItem): BillLineItem {
 
 function mapBill(bill: ApiBill): Bill {
   return {
+    id: bill.id,
     billNumber: bill.bill_number,
     createdAt: bill.created_at,
     customerName: bill.customer_name,
@@ -513,6 +515,28 @@ export async function createBill(
       customer_phone: customerPhone,
       payment_method: paymentMethod,
       items: items.map((item) => ({
+        ...item,
+        worker_id: Number(item.worker_id),
+      })),
+    }),
+  })
+  return mapBill(bill)
+}
+
+export async function updateBill(
+  billId: number,
+  payload: {
+    customer_name: string
+    customer_phone: string
+    payment_method: PaymentMethod
+    items: SaleRequest[]
+  },
+): Promise<Bill> {
+  const bill = await apiFetch<ApiBill>(`/bills/${billId}`, {
+    method: 'PUT',
+    body: JSON.stringify({
+      ...payload,
+      items: payload.items.map((item) => ({
         ...item,
         worker_id: Number(item.worker_id),
       })),

@@ -47,6 +47,7 @@ from schemas import (
     BillCreate,
     BillItemResponse,
     BillResponse,
+    BillUpdate,
     CategoryCreate,
     CategoryResponse,
     HostOverviewResponse,
@@ -987,6 +988,201 @@ def create_bill(
         db.commit()
         db.refresh(bill)
         return serialize_bill(bill)
+    except HTTPException:
+        db.rollback()
+        raise
+    except Exception:
+        db.rollback()
+        raise
+
+
+@app.put("/api/bills/{bill_id}", response_model=BillResponse)
+def update_bill(
+    bill_id: int,
+    payload: BillUpdate,
+    current_shop: ShopAccount = Depends(get_current_shop),
+    db: Session = Depends(get_db),
+):
+    try:
+        bill = (
+            db.query(Bill)
+            .options(selectinload(Bill.items))
+            .filter(
+                Bill.id == bill_id,
+                Bill.shop_id == current_shop.id,
+            )
+            .with_for_update()
+            .first()
+        )
+        if bill is None:
+            raise HTTPException(status_code=404, detail="Bill not found.")
+        if not payload.items:
+            raise HTTPException(status_code=400, detail="A bill must contain at least one item.")
+        if any(line.quantity < 1 for line in payload.items):
+            raise HTTPException(status_code=400, detail="Every item quantity must be at least 1.")
+
+        old_stock_ids = {item.stock_item_id for item in bill.items}
+        stock_by_id: dict[int, StockItem] = {}
+        if old_stock_ids:
+            old_stock_items = (
+                db.query(StockItem)
+                .filter(
+                    StockItem.id.in_(old_stock_ids),
+                    StockItem.shop_id == current_shop.id,
+                )
+                .order_by(StockItem.id)
+                .with_for_update()
+                .all()
+            )
+            stock_by_id = {item.id: item for item in old_stock_items}
+            for old_item in bill.items:
+                stock_item = stock_by_id.get(old_item.stock_item_id)
+                if stock_item is not None:
+                    stock_item.quantity += old_item.quantity
+
+        stock_by_code: dict[str, StockItem] = {
+            item.code.lower(): item for item in stock_by_id.values()
+        }
+        original_workers_by_code: dict[str, list[int]] = {}
+        for old_item in bill.items:
+            original_workers_by_code.setdefault(old_item.item_code.lower(), []).append(
+                old_item.worker_id
+            )
+        default_original_worker_id = bill.items[0].worker_id if bill.items else None
+        worker_by_id: dict[int, Worker] = {}
+        requested_by_stock: dict[int, int] = {}
+        resolved = []
+
+        for line in payload.items:
+            normalized_code = line.item_code.strip().lower()
+            stock_item = stock_by_code.get(normalized_code)
+            if stock_item is None:
+                stock_item = (
+                    db.query(StockItem)
+                    .filter(
+                        StockItem.code == line.item_code,
+                        StockItem.shop_id == current_shop.id,
+                    )
+                    .with_for_update()
+                    .first()
+                )
+                if stock_item is None:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Stock item {line.item_code} was not found in this shop.",
+                    )
+                stock_by_code[normalized_code] = stock_item
+                stock_by_id[stock_item.id] = stock_item
+
+            original_workers = original_workers_by_code.get(normalized_code, [])
+            worker_id = line.worker_id
+            if worker_id is None:
+                worker_id = (
+                    original_workers.pop(0)
+                    if original_workers
+                    else default_original_worker_id
+                )
+            if worker_id is None:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Select a worker for {stock_item.name}.",
+                )
+
+            worker = worker_by_id.get(worker_id)
+            if worker is None:
+                worker = (
+                    db.query(Worker)
+                    .filter(
+                        Worker.id == worker_id,
+                        Worker.shop_id == current_shop.id,
+                        Worker.is_active.is_(True),
+                    )
+                    .first()
+                )
+                if worker is None:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Worker {worker_id} is not active.",
+                    )
+                worker_by_id[worker.id] = worker
+
+            requested_by_stock[stock_item.id] = (
+                requested_by_stock.get(stock_item.id, 0) + line.quantity
+            )
+            resolved.append((line, stock_item, worker))
+
+        for _, stock_item, _ in resolved:
+            requested_quantity = requested_by_stock[stock_item.id]
+            if requested_quantity > stock_item.quantity:
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        f"Insufficient stock for {stock_item.name}. "
+                        f"Available: {stock_item.quantity}."
+                    ),
+                )
+
+        total_amount = round(
+            sum(line.quantity * line.selling_price for line, _, _ in resolved), 2
+        )
+        if payload.payment_method == "card":
+            card_commission_rate = (
+                float(bill.card_commission_rate)
+                if bill.payment_method == "card"
+                else float(
+                    current_shop.card_commission_rate
+                    if current_shop.card_commission_rate is not None
+                    else 3.0
+                )
+            )
+            card_commission_amount = round(
+                total_amount * (card_commission_rate / 100.0), 2
+            )
+        else:
+            card_commission_rate = 0.0
+            card_commission_amount = 0.0
+
+        for line, stock_item, _ in resolved:
+            stock_item.quantity -= line.quantity
+
+        bill.customer_name = (
+            payload.customer_name.strip()
+            if payload.customer_name is not None
+            else bill.customer_name
+        )
+        if "customer_phone" in payload.model_fields_set:
+            bill.customer_phone = (payload.customer_phone or "").strip() or None
+        bill.payment_method = payload.payment_method
+        bill.card_commission_rate = card_commission_rate
+        bill.card_commission_amount = card_commission_amount
+        bill.grand_total = total_amount
+        bill.items.clear()
+        for line, stock_item, worker in resolved:
+            bill.items.append(
+                BillItem(
+                    stock_item_id=stock_item.id,
+                    item_code=stock_item.code,
+                    item_name=stock_item.name,
+                    category=stock_item.category,
+                    quantity=line.quantity,
+                    buying_price=stock_item.buying_price,
+                    selling_price=line.selling_price,
+                    worker_id=worker.id,
+                    worker_name=worker.name,
+                )
+            )
+
+        db.commit()
+        updated_bill = (
+            db.query(Bill)
+            .options(selectinload(Bill.items))
+            .filter(
+                Bill.id == bill_id,
+                Bill.shop_id == current_shop.id,
+            )
+            .first()
+        )
+        return serialize_bill(updated_bill)
     except HTTPException:
         db.rollback()
         raise

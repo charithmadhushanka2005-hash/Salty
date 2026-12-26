@@ -41,6 +41,7 @@ export type BillItem = BillLineItem
 export type PaymentMethod = 'cash' | 'card'
 
 export interface Bill {
+  id: number
   billNumber: string
   createdAt: string
   customerName: string
