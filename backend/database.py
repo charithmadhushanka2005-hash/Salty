@@ -590,6 +590,11 @@ def run_safe_column_migrations(
             if column_name not in refreshed_columns:
                 raise
 
+    non_exchange_condition = (
+        "(is_exchange IS NULL OR is_exchange = FALSE)"
+        if target_engine.dialect.name == "postgresql"
+        else "(is_exchange IS NULL OR is_exchange = 0)"
+    )
     backfills = (
         (
             "shops",
@@ -630,9 +635,11 @@ def run_safe_column_migrations(
         ),
         (
             "bills",
-            "SELECT EXISTS (SELECT 1 FROM bills WHERE new_items_total IS NULL)",
+            "SELECT EXISTS (SELECT 1 FROM bills WHERE new_items_total IS NULL OR "
+            f"({non_exchange_condition} AND new_items_total = 0.0 AND grand_total != 0.0))",
             "UPDATE bills SET new_items_total = grand_total "
-            "WHERE new_items_total IS NULL",
+            "WHERE new_items_total IS NULL OR "
+            f"({non_exchange_condition} AND new_items_total = 0.0 AND grand_total != 0.0)",
         ),
     )
     for table_name, condition, statement in backfills:
@@ -752,6 +759,9 @@ def run_safe_migrations(target_engine) -> None:
     elif target_engine.dialect.name == "sqlite":
         _migrate_sqlite(target_engine)
 
+    # Ensure additive columns and backfills complete BEFORE creating indexes that reference them.
+    run_safe_column_migrations(target_engine)
+
     for table_name, index_name, columns in (
         (
             "stock_items",
@@ -774,11 +784,11 @@ def run_safe_migrations(target_engine) -> None:
             "shop_id, original_bill_id",
         ),
     ):
-        inspector = inspect(target_engine)
-        if not inspector.has_table(table_name):
+        fresh_inspector = inspect(target_engine)
+        if not fresh_inspector.has_table(table_name):
             continue
         existing_indexes = {
-            index["name"] for index in inspector.get_indexes(table_name)
+            index["name"] for index in fresh_inspector.get_indexes(table_name)
         }
         if index_name not in existing_indexes:
             _execute_autocommit_with_retry(
@@ -787,7 +797,6 @@ def run_safe_migrations(target_engine) -> None:
                 f'ON "{table_name}" ({columns})',
             )
 
-    run_safe_column_migrations(target_engine)
     _remove_redundant_single_column_indexes(target_engine)
     _ensure_case_insensitive_stock_code_index(target_engine)
 
