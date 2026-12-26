@@ -1,3 +1,4 @@
+import logging
 import os
 import time
 from datetime import datetime, timezone
@@ -20,6 +21,20 @@ from sqlalchemy.schema import CreateTable
 
 DEFAULT_DATABASE_PATH = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "store.db"
+)
+logger = logging.getLogger(__name__)
+STOCK_CODE_LOWER_UNIQUE_INDEX_NAME = "uq_stock_items_shop_id_lower_code"
+STOCK_CODE_LOWER_DUPLICATE_CHECK_SQL = """
+    SELECT EXISTS (
+        SELECT 1
+        FROM "stock_items"
+        GROUP BY shop_id, LOWER(code)
+        HAVING COUNT(*) > 1
+    )
+"""
+STOCK_CODE_LOWER_INDEX_DDL = (
+    f'CREATE UNIQUE INDEX IF NOT EXISTS "{STOCK_CODE_LOWER_UNIQUE_INDEX_NAME}" '
+    'ON "stock_items" (shop_id, LOWER(code))'
 )
 DATABASE_PATH = os.getenv("DATABASE_PATH", DEFAULT_DATABASE_PATH)
 SAFE_COLUMN_MIGRATIONS: Sequence[Tuple[str, str, str, str]] = (
@@ -615,6 +630,62 @@ def _remove_redundant_single_column_indexes(target_engine) -> None:
                 )
 
 
+def _ensure_case_insensitive_stock_code_index(target_engine) -> None:
+    """Create a unique (shop_id, LOWER(code)) index only when no duplicates exist."""
+    inspector = inspect(target_engine)
+    if not inspector.has_table("stock_items"):
+        return
+
+    if target_engine.dialect.name == "postgresql":
+        index_exists = _execute_autocommit_with_retry(
+            target_engine,
+            """
+            SELECT EXISTS (
+                SELECT 1 FROM pg_indexes
+                WHERE schemaname = current_schema()
+                  AND tablename = 'stock_items'
+                  AND indexname = :index_name
+            )
+            """,
+            {"index_name": STOCK_CODE_LOWER_UNIQUE_INDEX_NAME},
+            fetch_scalar=True,
+        )
+    elif target_engine.dialect.name == "sqlite":
+        index_exists = _execute_autocommit_with_retry(
+            target_engine,
+            """
+            SELECT EXISTS (
+                SELECT 1 FROM sqlite_master
+                WHERE type = 'index'
+                  AND tbl_name = 'stock_items'
+                  AND name = :index_name
+            )
+            """,
+            {"index_name": STOCK_CODE_LOWER_UNIQUE_INDEX_NAME},
+            fetch_scalar=True,
+        )
+    else:
+        return
+
+    if index_exists:
+        return
+
+    has_duplicates = _execute_autocommit_with_retry(
+        target_engine,
+        STOCK_CODE_LOWER_DUPLICATE_CHECK_SQL,
+        fetch_scalar=True,
+    )
+    if has_duplicates:
+        logger.warning(
+            "Skipping creation of %s because existing case-insensitive duplicate "
+            "item codes were found within a shop.",
+            STOCK_CODE_LOWER_UNIQUE_INDEX_NAME,
+        )
+        return
+
+    _execute_autocommit_with_retry(target_engine, STOCK_CODE_LOWER_INDEX_DDL)
+
+
 def run_safe_migrations(target_engine) -> None:
     """Create missing tables and safely upgrade legacy single-shop data."""
     from models import Base
@@ -659,6 +730,7 @@ def run_safe_migrations(target_engine) -> None:
 
     run_safe_column_migrations(target_engine)
     _remove_redundant_single_column_indexes(target_engine)
+    _ensure_case_insensitive_stock_code_index(target_engine)
 
     from models import DEFAULT_CATEGORIES
 

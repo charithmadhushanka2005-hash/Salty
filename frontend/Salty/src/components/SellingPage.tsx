@@ -3,6 +3,7 @@ import BillReceipt from './BillReceipt'
 import type { Bill, PaymentMethod, ShopCategory, StockItem, Worker } from '../types'
 import * as api from '../api'
 import { openSmsBill, openWhatsAppBill } from '../utils/billMessaging'
+import { normalizeItemCode } from '../utils/itemCode'
 
 interface SellingPageProps {
   shopName: string
@@ -121,13 +122,13 @@ export default function SellingPage({
   const previousToday = useRef<string | null>(null)
 
   const stockByCode = useMemo(
-    () => new Map(stock.map((item) => [item.code.toLowerCase(), item])),
+    () => new Map(stock.map((item) => [normalizeItemCode(item.code), item])),
     [stock],
   )
   const originalQuantitiesByCode = useMemo(() => {
     const quantities = new Map<string, number>()
     for (const item of editingBill?.items ?? []) {
-      const code = item.code.toLowerCase()
+      const code = normalizeItemCode(item.code)
       quantities.set(code, (quantities.get(code) ?? 0) + item.quantity)
     }
     return quantities
@@ -222,11 +223,11 @@ export default function SellingPage({
   )
 
   function getStockItem(code: string) {
-    return stockByCode.get(code.trim().toLowerCase())
+    return stockByCode.get(normalizeItemCode(code))
   }
 
   function getAvailableQuantity(item: StockItem) {
-    return item.quantity + (originalQuantitiesByCode.get(item.code.toLowerCase()) ?? 0)
+    return item.quantity + (originalQuantitiesByCode.get(normalizeItemCode(item.code)) ?? 0)
   }
 
   function updateRow(rowId: string, field: keyof Omit<DraftRow, 'id'>, value: string) {
@@ -309,7 +310,7 @@ export default function SellingPage({
         customer_phone: customerPhone.trim(),
         payment_method: paymentMethod,
         items: resolved.map(({ row, item, quantity, price }) => ({
-          item_code: item!.code,
+          item_code: normalizeItemCode(item!.code),
           quantity,
           selling_price: price,
           worker_id: row.workerId,
@@ -588,13 +589,16 @@ export default function SellingPage({
                             onChange={(event) => {
                               const itemCode = event.target.value
                               updateRow(row.id, 'itemCode', itemCode)
-                              if (itemCode !== row.itemCode) {
+                              if (normalizeItemCode(itemCode) !== normalizeItemCode(row.itemCode)) {
                                 updateRow(row.id, 'quantity', '1')
                               }
                             }}
                             placeholder="e.g. sh001"
                             aria-label="Item code"
                             autoComplete="off"
+                            autoCapitalize="none"
+                            autoCorrect="off"
+                            spellCheck={false}
                           />
                           {rowErrors.itemCode && <small className="field-error">{rowErrors.itemCode}</small>}
                         </td>

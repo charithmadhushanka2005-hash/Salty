@@ -5,6 +5,10 @@ from typing import List, Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
+def normalize_item_code(code: str) -> str:
+    return code.strip().lower()
+
+
 class StockCreate(BaseModel):
     category: str
     name: str = Field(min_length=1, max_length=200)
@@ -84,6 +88,11 @@ class SaleItemCreate(BaseModel):
     selling_price: float = Field(gt=0, allow_inf_nan=False)
     worker_id: int = Field(gt=0)
 
+    @field_validator("item_code", mode="before")
+    @classmethod
+    def validate_item_code(cls, value: str) -> str:
+        return normalize_item_code(value) if isinstance(value, str) else value
+
 
 class BillCreate(BaseModel):
     customer_name: str = Field(default="", max_length=200)
@@ -97,6 +106,11 @@ class SaleItemUpdate(BaseModel):
     quantity: int
     selling_price: float = Field(gt=0, allow_inf_nan=False)
     worker_id: Optional[int] = Field(default=None, gt=0)
+
+    @field_validator("item_code", mode="before")
+    @classmethod
+    def validate_item_code(cls, value: str) -> str:
+        return normalize_item_code(value) if isinstance(value, str) else value
 
 
 class BillUpdate(BaseModel):
@@ -209,6 +223,11 @@ class BackupStockItem(BaseModel):
     quantity: int = Field(ge=0)
     created_at: Optional[datetime] = None
 
+    @field_validator("code", mode="before")
+    @classmethod
+    def validate_code(cls, value: str) -> str:
+        return normalize_item_code(value) if isinstance(value, str) else value
+
 
 class BackupWorker(BaseModel):
     id: int = Field(gt=0)
@@ -240,6 +259,11 @@ class BackupBillItem(BaseModel):
     selling_price: float = Field(ge=0, allow_inf_nan=False)
     worker_id: int = Field(gt=0)
     worker_name: str = Field(min_length=1, max_length=150)
+
+    @field_validator("item_code", mode="before")
+    @classmethod
+    def validate_item_code(cls, value: str) -> str:
+        return normalize_item_code(value) if isinstance(value, str) else value
 
 
 class BackupRestoreRequest(BaseModel):

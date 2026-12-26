@@ -10,6 +10,9 @@ import type {
   StockItem,
   Worker,
 } from './types'
+import { normalizeItemCode } from './utils/itemCode'
+
+export { normalizeItemCode }
 
 const API_BASE_URL = (
   import.meta.env.VITE_API_URL ||
@@ -516,6 +519,7 @@ export async function createBill(
       payment_method: paymentMethod,
       items: items.map((item) => ({
         ...item,
+        item_code: normalizeItemCode(item.item_code),
         worker_id: Number(item.worker_id),
       })),
     }),
@@ -538,6 +542,7 @@ export async function updateBill(
       ...payload,
       items: payload.items.map((item) => ({
         ...item,
+        item_code: normalizeItemCode(item.item_code),
         worker_id: Number(item.worker_id),
       })),
     }),

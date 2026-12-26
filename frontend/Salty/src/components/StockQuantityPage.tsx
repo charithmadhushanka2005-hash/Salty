@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { Category, ShopCategory, StockItem } from '../types'
 import * as api from '../api'
+import { compareItemCodes, normalizeItemCode } from '../utils/itemCode'
 
 interface StockQuantityPageProps {
   shopName: string
@@ -111,16 +112,18 @@ export default function StockQuantityPage({
   }
 
   const filteredItems = useMemo(() => {
-    const query = search.trim().toLowerCase()
-    return items.filter((item) => {
-      const matchesSearch =
-        !query ||
-        item.code.toLowerCase().includes(query) ||
-        item.name.toLowerCase().includes(query)
-      const matchesCategory =
-        filterCategory === 'All categories' || item.category === filterCategory
-      return matchesSearch && matchesCategory
-    })
+    const query = normalizeItemCode(search)
+    return items
+      .filter((item) => {
+        const matchesSearch =
+          !query ||
+          normalizeItemCode(item.code).includes(query) ||
+          item.name.toLowerCase().includes(query)
+        const matchesCategory =
+          filterCategory === 'All categories' || item.category === filterCategory
+        return matchesSearch && matchesCategory
+      })
+      .sort((first, second) => compareItemCodes(first.code, second.code))
   }, [filterCategory, items, search])
 
   async function downloadStockPdf() {
@@ -342,6 +345,9 @@ export default function StockQuantityPage({
                 placeholder="Search items..."
                 value={search}
                 onChange={(event) => setSearch(event.target.value)}
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
               />
             </label>
             <select
@@ -498,6 +504,8 @@ export default function StockQuantityPage({
                   maxLength={2}
                   inputMode="text"
                   autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
                   required
                   aria-describedby="category-prefix-help"
                 />

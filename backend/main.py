@@ -64,6 +64,7 @@ from schemas import (
     WorkerCreate,
     WorkerResponse,
     WorkerUpdate,
+    normalize_item_code,
 )
 
 
@@ -554,8 +555,8 @@ def next_item_code(db: Session, shop_id: int, category: str) -> str:
     )
     if category_row is None:
         raise HTTPException(status_code=400, detail="Unknown stock category.")
-    prefix = category_row.code_prefix
-    pattern = re.compile(rf"^{prefix}(\d+)$", re.IGNORECASE)
+    prefix = category_row.code_prefix.strip().lower()
+    pattern = re.compile(rf"^{re.escape(prefix)}(\d+)$", re.IGNORECASE)
     highest = 0
     codes = (
         db.query(StockItem.code)
@@ -566,7 +567,7 @@ def next_item_code(db: Session, shop_id: int, category: str) -> str:
         .all()
     )
     for (code,) in codes:
-        match = pattern.match(code)
+        match = pattern.match(normalize_item_code(code))
         if match:
             highest = max(highest, int(match.group(1)))
     if highest >= 999:
@@ -574,7 +575,7 @@ def next_item_code(db: Session, shop_id: int, category: str) -> str:
             status_code=409,
             detail=f"No item codes remain for the {category_row.name} category.",
         )
-    return f"{prefix}{highest + 1:03d}"
+    return normalize_item_code(f"{prefix}{highest + 1:03d}")
 
 
 def serialize_bill(bill: Bill) -> BillResponse:
@@ -624,7 +625,7 @@ def list_stock(
     return (
         db.query(StockItem)
         .filter(StockItem.shop_id == current_shop.id)
-        .order_by(StockItem.code)
+        .order_by(func.lower(StockItem.code))
         .all()
     )
 
@@ -657,9 +658,20 @@ def create_stock_item(
     name = payload.name.strip()
     if not name:
         raise HTTPException(status_code=422, detail="Item name cannot be empty.")
+    item_code = normalize_item_code(next_item_code(db, current_shop.id, category.name))
+    duplicate_code = (
+        db.query(StockItem.id)
+        .filter(
+            StockItem.shop_id == current_shop.id,
+            func.lower(StockItem.code) == item_code,
+        )
+        .first()
+    )
+    if duplicate_code is not None:
+        raise HTTPException(status_code=409, detail="Could not allocate a unique item code.")
     item = StockItem(
         shop_id=current_shop.id,
-        code=next_item_code(db, current_shop.id, category.name),
+        code=item_code,
         category=category.name,
         name=name,
         buying_price=payload.buying_price,
@@ -911,18 +923,26 @@ def create_bill(
 ):
     try:
         requested: dict[int, int] = {}
+        stock_by_code: dict[str, StockItem] = {}
         resolved = []
         for line in payload.items:
-            item = (
-                db.query(StockItem)
-                .filter(
-                    StockItem.code == line.item_code,
-                    StockItem.shop_id == current_shop.id,
-                )
-                .first()
-            )
+            normalized_code = normalize_item_code(line.item_code)
+            item = stock_by_code.get(normalized_code)
             if item is None:
-                raise HTTPException(status_code=404, detail=f"Stock item {line.item_code} was not found.")
+                item = (
+                    db.query(StockItem)
+                    .filter(
+                        func.lower(StockItem.code) == normalized_code,
+                        StockItem.shop_id == current_shop.id,
+                    )
+                    .first()
+                )
+                if item is None:
+                    raise HTTPException(
+                        status_code=404,
+                        detail=f"Stock item {line.item_code} was not found.",
+                    )
+                stock_by_code[normalized_code] = item
             worker = (
                 db.query(Worker)
                 .filter(
@@ -975,7 +995,7 @@ def create_bill(
             bill.items.append(
                 BillItem(
                     stock_item_id=item.id,
-                    item_code=item.code,
+                    item_code=normalize_item_code(item.code),
                     item_name=item.name,
                     category=item.category,
                     quantity=line.quantity,
@@ -1041,26 +1061,26 @@ def update_bill(
                     stock_item.quantity += old_item.quantity
 
         stock_by_code: dict[str, StockItem] = {
-            item.code.lower(): item for item in stock_by_id.values()
+            normalize_item_code(item.code): item for item in stock_by_id.values()
         }
         original_workers_by_code: dict[str, list[int]] = {}
         for old_item in bill.items:
-            original_workers_by_code.setdefault(old_item.item_code.lower(), []).append(
-                old_item.worker_id
-            )
+            original_workers_by_code.setdefault(
+                normalize_item_code(old_item.item_code), []
+            ).append(old_item.worker_id)
         default_original_worker_id = bill.items[0].worker_id if bill.items else None
         worker_by_id: dict[int, Worker] = {}
         requested_by_stock: dict[int, int] = {}
         resolved = []
 
         for line in payload.items:
-            normalized_code = line.item_code.strip().lower()
+            normalized_code = normalize_item_code(line.item_code)
             stock_item = stock_by_code.get(normalized_code)
             if stock_item is None:
                 stock_item = (
                     db.query(StockItem)
                     .filter(
-                        StockItem.code == line.item_code,
+                        func.lower(StockItem.code) == normalized_code,
                         StockItem.shop_id == current_shop.id,
                     )
                     .with_for_update()
@@ -1161,7 +1181,7 @@ def update_bill(
             bill.items.append(
                 BillItem(
                     stock_item_id=stock_item.id,
-                    item_code=stock_item.code,
+                    item_code=normalize_item_code(stock_item.code),
                     item_name=stock_item.name,
                     category=stock_item.category,
                     quantity=line.quantity,
@@ -1260,14 +1280,14 @@ async def restore_database_backup(
         db.flush()
 
         stock_by_code = {
-            item.code: item
+            normalize_item_code(item.code): item
             for item in db.query(StockItem)
             .filter(StockItem.shop_id == current_shop.id)
             .all()
         }
         stock_refs_by_source: dict[int, StockItem] = {}
         for source_item in payload.stock_items:
-            code = source_item.code.strip()
+            code = normalize_item_code(source_item.code)
             name = source_item.name.strip()
             if not code or not name:
                 raise HTTPException(
@@ -1380,7 +1400,7 @@ async def restore_database_backup(
                 continue
             stock_item = stock_refs_by_source.get(source_item.stock_item_id)
             if stock_item is None:
-                stock_item = stock_by_code.get(source_item.item_code.strip())
+                stock_item = stock_by_code.get(normalize_item_code(source_item.item_code))
             worker = worker_refs_by_source.get(source_item.worker_id)
             if worker is None:
                 worker = workers_by_name.get(source_item.worker_name.strip().casefold())
@@ -1392,7 +1412,7 @@ async def restore_database_backup(
             bill.items.append(
                 BillItem(
                     stock_item_id=stock_item.id,
-                    item_code=source_item.item_code,
+                    item_code=normalize_item_code(source_item.item_code),
                     item_name=source_item.item_name,
                     category=source_item.category,
                     quantity=source_item.quantity,

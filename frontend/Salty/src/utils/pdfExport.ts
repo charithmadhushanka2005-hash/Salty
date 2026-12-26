@@ -1,6 +1,7 @@
 import { jsPDF } from 'jspdf'
 import autoTable from 'jspdf-autotable'
 import type { Bill, ShopCategory, StockItem } from '../types'
+import { compareItemCodes } from './itemCode'
 
 export interface PdfColumn {
   key: string
@@ -178,10 +179,7 @@ function groupStockItems(
     .map((group) => ({
       ...group,
       items: [...group.items].sort((first, second) =>
-        first.code.localeCompare(second.code, undefined, {
-          numeric: true,
-          sensitivity: 'base',
-        }),
+        compareItemCodes(first.code, second.code),
       ),
     }))
 }

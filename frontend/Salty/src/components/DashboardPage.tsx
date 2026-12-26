@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent 
 import * as api from '../api'
 import BillReceipt from './BillReceipt'
 import type { Bill, ShopCategory, StockItem, Worker } from '../types'
+import { compareItemCodes, normalizeItemCode } from '../utils/itemCode'
 
 type Perspective = 'daily' | 'monthly' | 'yearly'
 
@@ -188,7 +189,8 @@ function productTotalsForBills(bills: Bill[]) {
   for (const bill of bills) {
     const commissions = billItemCommissions(bill)
     bill.items.forEach((item, index) => {
-      const current = products.get(item.code) ?? {
+      const codeKey = normalizeItemCode(item.code)
+      const current = products.get(codeKey) ?? {
         code: item.code,
         name: item.name,
         category: item.category || 'Uncategorized',
@@ -198,7 +200,7 @@ function productTotalsForBills(bills: Bill[]) {
       current.income += item.sellingPrice * item.quantity
       current.profit +=
         (item.sellingPrice - item.buyingPrice) * item.quantity - commissions[index]
-      products.set(item.code, current)
+      products.set(codeKey, current)
     })
   }
   return products
@@ -531,11 +533,15 @@ export default function DashboardPage({
   }, [activeWorkers, periodBills, totals.income])
   const risingProducts = useMemo(() => {
     return [...products]
-      .map((product) => ({
-        ...product,
-        previousQuantity: previousProducts.get(product.code)?.quantity ?? 0,
-        increase: product.quantity - (previousProducts.get(product.code)?.quantity ?? 0),
-      }))
+      .map((product) => {
+        const previousQuantity =
+          previousProducts.get(normalizeItemCode(product.code))?.quantity ?? 0
+        return {
+          ...product,
+          previousQuantity,
+          increase: product.quantity - previousQuantity,
+        }
+      })
       .filter((product) => product.increase > 0)
       .sort((a, b) => b.increase - a.increase || b.quantity - a.quantity)
       .slice(0, 5)
@@ -710,9 +716,10 @@ export default function DashboardPage({
         const timestamp = new Date(bill.createdAt).getTime()
         if (!Number.isFinite(timestamp)) continue
         for (const item of bill.items) {
-          const previous = latestSellingPrice.get(item.code)
+          const codeKey = normalizeItemCode(item.code)
+          const previous = latestSellingPrice.get(codeKey)
           if (!previous || timestamp > previous.timestamp) {
-            latestSellingPrice.set(item.code, { timestamp, price: item.sellingPrice })
+            latestSellingPrice.set(codeKey, { timestamp, price: item.sellingPrice })
           }
         }
       }
@@ -746,9 +753,9 @@ export default function DashboardPage({
               { key: 'totalValue', header: 'Total Value (LKR)', align: 'right' },
             ],
             rows: [...stock]
-              .sort((first, second) => first.code.localeCompare(second.code))
+              .sort((first, second) => compareItemCodes(first.code, second.code))
               .map((item) => {
-                const mostRecentSale = latestSellingPrice.get(item.code)
+                const mostRecentSale = latestSellingPrice.get(normalizeItemCode(item.code))
                 return {
                   code: item.code,
                   name: item.name,
