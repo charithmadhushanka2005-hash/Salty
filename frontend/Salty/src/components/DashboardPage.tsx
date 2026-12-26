@@ -3,8 +3,11 @@ import * as api from '../api'
 import BillReceipt from './BillReceipt'
 import type { Bill, ShopCategory, StockItem, Worker } from '../types'
 import {
+  billItemCommissions,
+  billReturnedCost,
   computeCategoryTotals as categoryTotalsForBills,
   computeProductTotalsMap as productTotalsForBills,
+  computeTotalsForBills,
   computeWorkerTotals,
   isZeroBreakdownRow,
   unusedExchangeCreditForBills,
@@ -26,14 +29,6 @@ interface DashboardPageProps {
   onRefresh: () => Promise<void>
 }
 
-interface Totals {
-  quantity: number
-  income: number
-  profit: number
-  cost: number
-  bankCommission: number
-}
-
 interface ChartPoint {
   label: string
   income: number
@@ -43,14 +38,6 @@ interface ChartPoint {
 interface DateRange {
   start: Date
   end: Date
-}
-
-const EMPTY_TOTALS: Totals = {
-  quantity: 0,
-  income: 0,
-  profit: 0,
-  cost: 0,
-  bankCommission: 0,
 }
 
 function localDateKey(date: Date) {
@@ -123,55 +110,6 @@ function billsInRange(bills: Bill[], range: DateRange) {
     const timestamp = new Date(bill.createdAt).getTime()
     return Number.isFinite(timestamp) && timestamp >= range.start.getTime() && timestamp < range.end.getTime()
   })
-}
-
-function emptyTotals(): Totals {
-  return { ...EMPTY_TOTALS }
-}
-
-function billItemCommissions(bill: Bill): number[] {
-  if (bill.paymentMethod !== 'card' || bill.cardCommissionAmount <= 0) {
-    return bill.items.map(() => 0)
-  }
-  const itemRevenues = bill.items.map((item) => item.sellingPrice * item.quantity)
-  const totalItemRevenue = itemRevenues.reduce((total, revenue) => total + revenue, 0)
-  if (totalItemRevenue <= 0) return bill.items.map(() => 0)
-
-  let allocatedCommission = 0
-  return itemRevenues.map((revenue, index) => {
-    if (index === itemRevenues.length - 1) {
-      return bill.cardCommissionAmount - allocatedCommission
-    }
-    const allocation = Math.round(
-      (bill.cardCommissionAmount * revenue / totalItemRevenue + Number.EPSILON) * 100,
-    ) / 100
-    allocatedCommission += allocation
-    return allocation
-  })
-}
-
-function billReturnedCost(bill: Bill): number {
-  return (bill.returned_items ?? []).reduce(
-    (total, item) => total + item.buying_price * item.quantity,
-    0,
-  )
-}
-
-function totalsForBills(bills: Bill[]): Totals {
-  const totals = bills.reduce((current, bill) => {
-    current.income += bill.grandTotal
-    if (bill.paymentMethod === 'card') {
-      current.bankCommission += bill.cardCommissionAmount
-    }
-    for (const item of bill.items) {
-      current.quantity += item.quantity
-      current.cost += item.buyingPrice * item.quantity
-    }
-    current.cost -= billReturnedCost(bill)
-    return current
-  }, emptyTotals())
-  totals.profit = totals.income - totals.cost - totals.bankCommission
-  return totals
 }
 
 function formatBillDateTime(value: string): string {
@@ -417,7 +355,7 @@ export default function DashboardPage({
     () => periodRangeLoaded ? billsInRange(dashboardBills, previousRange) : [],
     [dashboardBills, periodRangeLoaded, previousRange],
   )
-  const totals = useMemo(() => totalsForBills(periodBills), [periodBills])
+  const totals = useMemo(() => computeTotalsForBills(periodBills), [periodBills])
   const chartPoints = useMemo(
     () => makeChartPoints(periodBills, perspective, activeMonth, activeYear),
     [periodBills, perspective, activeMonth, activeYear],
@@ -724,7 +662,7 @@ export default function DashboardPage({
         0,
       )
       const totalUnits = stock.reduce((total, item) => total + item.quantity, 0)
-      const fullStoreTotals = totalsForBills(fullBills)
+      const fullStoreTotals = computeTotalsForBills(fullBills)
       const latestSellingPrice = new Map<string, { timestamp: number; price: number }>()
       for (const bill of fullBills) {
         const timestamp = new Date(bill.createdAt).getTime()
