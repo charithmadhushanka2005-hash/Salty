@@ -35,12 +35,50 @@ export function formatReadableReceiptText(bill: Bill, shopName: string): string 
   )]
   const lines = [
     `*${shopName.trim().toUpperCase()}*`,
-    `Bill No: ${bill.billNumber}`,
+    bill.is_exchange ? 'EXCHANGE RECEIPT' : `Bill No: ${bill.billNumber}`,
+    ...(bill.is_exchange ? [`Bill No: ${bill.billNumber}`] : []),
+    ...(bill.is_exchange && bill.original_bill_number
+      ? [`Original Bill: ${bill.original_bill_number}`]
+      : []),
     `Date: ${formatReceiptDate(bill.createdAt)}`,
   ]
 
   if (workerNames.length > 0) {
     lines.push(`Served By: ${workerNames.join(', ')}`)
+  }
+
+  if (bill.is_exchange) {
+    const returnedItems = bill.returned_items ?? []
+    const returnCredit = bill.return_credit_amount ?? 0
+    const newItemsTotal = bill.new_items_total ?? bill.grandTotal
+    const unusedCredit = Math.max(0, returnCredit - newItemsTotal)
+
+    lines.push(
+      '------------------------',
+      'Returned Items:',
+      ...returnedItems.map(
+        (item, index) =>
+          `${index + 1}. ${item.item_name} (${item.item_code}) x ${item.quantity} = -LKR ${formatLkr(item.line_total)}`,
+      ),
+      `Return Credit: -LKR ${formatLkr(returnCredit)}`,
+      '------------------------',
+      'New Items:',
+      ...bill.items.map(
+        (item, index) =>
+          `${index + 1}. ${item.name} (${item.code}) x ${item.quantity} = LKR ${formatLkr(item.rowTotal)}`,
+      ),
+      `New Items Total: LKR ${formatLkr(newItemsTotal)}`,
+      '------------------------',
+    )
+    if (unusedCredit > 0) {
+      lines.push(`No Cash Refund — Unused Credit: LKR ${formatLkr(unusedCredit)}`)
+    }
+    lines.push(
+      `*EXTRA PAID: LKR ${formatLkr(bill.grandTotal)}*`,
+      '',
+      'Thank you for shopping with us!',
+    )
+    return lines.join('\n')
   }
 
   lines.push(

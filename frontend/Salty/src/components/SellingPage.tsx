@@ -1,6 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import BillReceipt from './BillReceipt'
-import type { Bill, PaymentMethod, ShopCategory, StockItem, Worker } from '../types'
+import type {
+  Bill,
+  PaymentMethod,
+  ReturnLookupResponse,
+  ShopCategory,
+  StockItem,
+  Worker,
+} from '../types'
 import * as api from '../api'
 import { openSmsBill, openWhatsAppBill } from '../utils/billMessaging'
 import { normalizeItemCode } from '../utils/itemCode'
@@ -31,6 +38,25 @@ interface HistoryDay {
   key: string
   label: string
   bills: Bill[]
+}
+
+interface ReturnCartRow {
+  id: string
+  itemCode: string
+  itemName: string
+  quantity: number
+  unitPrice: number
+  lineTotal: number
+}
+
+interface ExchangeNewCartRow {
+  id: string
+  stockItemId: string
+  itemCode: string
+  itemName: string
+  quantity: number
+  sellingPrice: number
+  rowTotal: number
 }
 
 function createRow(workerId: string): DraftRow {
@@ -120,6 +146,33 @@ export default function SellingPage({
   const [todayKey, setTodayKey] = useState(() => localDateKey(new Date()))
   const [selectedDate, setSelectedDate] = useState(() => localDateKey(new Date()))
   const previousToday = useRef<string | null>(null)
+
+  // 10-Day Returns / Exchange state
+  const [exchangeOpen, setExchangeOpen] = useState(false)
+  const [billIdDigits, setBillIdDigits] = useState('')
+  const [lookingUpBill, setLookingUpBill] = useState(false)
+  const [exchangeLookupError, setExchangeLookupError] = useState('')
+  const [exchangeLookup, setExchangeLookup] = useState<ReturnLookupResponse | null>(null)
+
+  const [returnCodeInput, setReturnCodeInput] = useState('')
+  const [returnQtyInput, setReturnQtyInput] = useState('1')
+  const [returnItemError, setReturnItemError] = useState('')
+  const [returnCart, setReturnCart] = useState<ReturnCartRow[]>([])
+
+  const [newCodeInput, setNewCodeInput] = useState('')
+  const [newQtyInput, setNewQtyInput] = useState('1')
+  const [newPriceInput, setNewPriceInput] = useState('')
+  const [newItemError, setNewItemError] = useState('')
+  const [exchangeNewCart, setExchangeNewCart] = useState<ExchangeNewCartRow[]>([])
+
+  const [exchangePaymentMethod, setExchangePaymentMethod] = useState<PaymentMethod>('cash')
+  const [exchangeWorkerState, setExchangeWorkerId] = useState(initialWorker)
+  const exchangeWorkerId = workers.some((worker) => worker.id === exchangeWorkerState)
+    ? exchangeWorkerState
+    : defaultWorkerId
+  const [exchangeCustomerPhone, setExchangeCustomerPhone] = useState('')
+  const [exchangeSubmitError, setExchangeSubmitError] = useState('')
+  const [savingExchange, setSavingExchange] = useState(false)
 
   const stockByCode = useMemo(
     () => new Map(stock.map((item) => [normalizeItemCode(item.code), item])),
@@ -345,7 +398,290 @@ export default function SellingPage({
     }
   }
 
+  const exchangeReturnCredit = useMemo(
+    () => Math.round((returnCart.reduce((sum, row) => sum + row.lineTotal, 0) + Number.EPSILON) * 100) / 100,
+    [returnCart],
+  )
+  const exchangeNewItemsTotal = useMemo(
+    () => Math.round((exchangeNewCart.reduce((sum, row) => sum + row.rowTotal, 0) + Number.EPSILON) * 100) / 100,
+    [exchangeNewCart],
+  )
+  const exchangeExtraToPay = useMemo(
+    () => Math.round((Math.max(0, exchangeNewItemsTotal - exchangeReturnCredit) + Number.EPSILON) * 100) / 100,
+    [exchangeNewItemsTotal, exchangeReturnCredit],
+  )
+  const exchangeUnusedCredit = useMemo(
+    () => Math.round((Math.max(0, exchangeReturnCredit - exchangeNewItemsTotal) + Number.EPSILON) * 100) / 100,
+    [exchangeNewItemsTotal, exchangeReturnCredit],
+  )
+  const exchangeCardCommissionEstimate = useMemo(
+    () => exchangeExtraToPay > 0 && exchangePaymentMethod === 'card'
+      ? Math.round((exchangeExtraToPay * cardCommissionRate / 100 + Number.EPSILON) * 100) / 100
+      : 0,
+    [cardCommissionRate, exchangeExtraToPay, exchangePaymentMethod],
+  )
+  const returnedQtyByCode = useMemo(() => {
+    const map = new Map<string, number>()
+    for (const row of returnCart) {
+      const code = normalizeItemCode(row.itemCode)
+      map.set(code, (map.get(code) ?? 0) + row.quantity)
+    }
+    return map
+  }, [returnCart])
+
+  function getExchangeAvailableStock(item: StockItem) {
+    const code = normalizeItemCode(item.code)
+    const alreadyInNewCart = exchangeNewCart
+      .filter((row) => normalizeItemCode(row.itemCode) === code)
+      .reduce((sum, row) => sum + row.quantity, 0)
+    return item.quantity + (returnedQtyByCode.get(code) ?? 0) - alreadyInNewCart
+  }
+
+  function resetExchangeState() {
+    setBillIdDigits('')
+    setExchangeLookup(null)
+    setExchangeLookupError('')
+    setReturnCodeInput('')
+    setReturnQtyInput('1')
+    setReturnItemError('')
+    setReturnCart([])
+    setNewCodeInput('')
+    setNewQtyInput('1')
+    setNewPriceInput('')
+    setNewItemError('')
+    setExchangeNewCart([])
+    setExchangePaymentMethod('cash')
+    setExchangeCustomerPhone('')
+    setExchangeSubmitError('')
+  }
+
+  async function handleLookupOriginalBill() {
+    const digits = billIdDigits.replace(/\D/g, '')
+    if (!digits) {
+      setExchangeLookupError('Enter the numeric bill ID (e.g., 1010).')
+      setExchangeLookup(null)
+      return
+    }
+    setLookingUpBill(true)
+    setExchangeLookupError('')
+    setReturnItemError('')
+    setExchangeSubmitError('')
+    try {
+      const result = await api.lookupBillForReturn(digits)
+      setExchangeLookup(result)
+      setReturnCart([])
+      setExchangeNewCart([])
+      setReturnCodeInput('')
+      setReturnQtyInput('1')
+      setNewCodeInput('')
+      setNewQtyInput('1')
+      setNewPriceInput('')
+      setExchangeCustomerPhone(result.customer_phone ?? '')
+    } catch (error) {
+      setExchangeLookup(null)
+      setReturnCart([])
+      setExchangeLookupError(error instanceof Error ? error.message : 'Could not find that bill.')
+    } finally {
+      setLookingUpBill(false)
+    }
+  }
+
+  function handleAddReturnItem() {
+    if (!exchangeLookup) {
+      setReturnItemError('Find an eligible original bill first.')
+      return
+    }
+    const normCode = normalizeItemCode(returnCodeInput)
+    if (!normCode) {
+      setReturnItemError('Enter an item code from the original bill.')
+      return
+    }
+    const qty = Number(returnQtyInput)
+    if (!Number.isInteger(qty) || qty < 1) {
+      setReturnItemError('Enter a whole quantity of at least 1.')
+      return
+    }
+
+    const matchingLines = exchangeLookup.items.filter(
+      (item) => normalizeItemCode(item.item_code) === normCode,
+    )
+    if (matchingLines.length === 0) {
+      setReturnItemError(`Item ${normCode} is not on ${exchangeLookup.bill_number}.`)
+      return
+    }
+    const totalRemaining = matchingLines.reduce(
+      (sum, item) => sum + item.remaining_returnable_qty,
+      0,
+    )
+    const alreadyAdded = returnedQtyByCode.get(normCode) ?? 0
+    if (alreadyAdded + qty > totalRemaining) {
+      setReturnItemError(
+        `Cannot return ${alreadyAdded + qty} of ${normCode}. Remaining returnable: ${totalRemaining}.`,
+      )
+      return
+    }
+
+    // Allocate across matching lookup lines (preserving original sold unit prices)
+    let remainingToAdd = qty
+    let alreadyConsumed = alreadyAdded
+    const nextRows: ReturnCartRow[] = []
+    for (const line of matchingLines) {
+      if (remainingToAdd <= 0) break
+      const skip = Math.min(alreadyConsumed, line.remaining_returnable_qty)
+      alreadyConsumed -= skip
+      const availableInLine = line.remaining_returnable_qty - skip
+      if (availableInLine <= 0) continue
+      const take = Math.min(availableInLine, remainingToAdd)
+      nextRows.push({
+        id: `${Date.now()}-${Math.random()}`,
+        itemCode: normCode,
+        itemName: line.item_name,
+        quantity: take,
+        unitPrice: line.sold_unit_price,
+        lineTotal: Math.round((line.sold_unit_price * take + Number.EPSILON) * 100) / 100,
+      })
+      remainingToAdd -= take
+    }
+
+    setReturnCart((current) => {
+      const merged = [...current]
+      for (const added of nextRows) {
+        const existingIndex = merged.findIndex(
+          (row) => normalizeItemCode(row.itemCode) === added.itemCode && row.unitPrice === added.unitPrice,
+        )
+        if (existingIndex >= 0) {
+          const existing = merged[existingIndex]
+          const nextQty = existing.quantity + added.quantity
+          merged[existingIndex] = {
+            ...existing,
+            quantity: nextQty,
+            lineTotal: Math.round((existing.unitPrice * nextQty + Number.EPSILON) * 100) / 100,
+          }
+        } else {
+          merged.push(added)
+        }
+      }
+      return merged
+    })
+    setReturnCodeInput('')
+    setReturnQtyInput('1')
+    setReturnItemError('')
+    setExchangeSubmitError('')
+  }
+
+  function handleAddExchangeNewItem() {
+    const normCode = normalizeItemCode(newCodeInput)
+    const item = stockByCode.get(normCode)
+    if (!item) {
+      setNewItemError('Enter a valid stock item code.')
+      return
+    }
+    const qty = Number(newQtyInput)
+    if (!Number.isInteger(qty) || qty < 1) {
+      setNewItemError('Enter a whole quantity of at least 1.')
+      return
+    }
+    const sellingPrice = Number(newPriceInput)
+    if (!Number.isFinite(sellingPrice) || sellingPrice <= 0) {
+      setNewItemError('Enter a selling price above 0.')
+      return
+    }
+    const effectiveAvailable = getExchangeAvailableStock(item)
+    if (qty > effectiveAvailable) {
+      setNewItemError(`Insufficient stock for ${item.code}. Available: ${Math.max(0, effectiveAvailable)}.`)
+      return
+    }
+
+    setExchangeNewCart((current) => {
+      const existingIndex = current.findIndex(
+        (row) => row.stockItemId === item.id && row.sellingPrice === sellingPrice,
+      )
+      if (existingIndex >= 0) {
+        const updated = [...current]
+        const existing = updated[existingIndex]
+        const nextQty = existing.quantity + qty
+        updated[existingIndex] = {
+          ...existing,
+          quantity: nextQty,
+          rowTotal: Math.round((existing.sellingPrice * nextQty + Number.EPSILON) * 100) / 100,
+        }
+        return updated
+      }
+      return [
+        ...current,
+        {
+          id: `${Date.now()}-${Math.random()}`,
+          stockItemId: item.id,
+          itemCode: normalizeItemCode(item.code),
+          itemName: item.name,
+          quantity: qty,
+          sellingPrice,
+          rowTotal: Math.round((sellingPrice * qty + Number.EPSILON) * 100) / 100,
+        },
+      ]
+    })
+    setNewCodeInput('')
+    setNewQtyInput('1')
+    setNewPriceInput('')
+    setNewItemError('')
+    setExchangeSubmitError('')
+  }
+
+  async function handleCompleteExchange() {
+    if (!exchangeLookup) {
+      setExchangeSubmitError('Find an eligible original bill first.')
+      return
+    }
+    if (returnCart.length === 0) {
+      setExchangeSubmitError('Add at least one returned item from the original bill.')
+      return
+    }
+    if (exchangeNewCart.length === 0) {
+      setExchangeSubmitError('Add at least one replacement item.')
+      return
+    }
+    if (!workers.some((worker) => worker.id === exchangeWorkerId)) {
+      setExchangeSubmitError('Select a worker to serve this exchange.')
+      return
+    }
+
+    setSavingExchange(true)
+    setExchangeSubmitError('')
+    try {
+      const bill = await api.createExchangeBill({
+        original_bill_id: exchangeLookup.bill_id,
+        returned_items: returnCart.map((row) => ({
+          item_code: normalizeItemCode(row.itemCode),
+          quantity: row.quantity,
+        })),
+        new_items: exchangeNewCart.map((row) => ({
+          item_code: normalizeItemCode(row.itemCode),
+          quantity: row.quantity,
+          selling_price: row.sellingPrice,
+          worker_id: exchangeWorkerId,
+        })),
+        payment_method: exchangeExtraToPay === 0 ? 'cash' : exchangePaymentMethod,
+        customer_phone: exchangeCustomerPhone.trim(),
+      })
+      setCompletedBill(bill)
+      setCompletedCustomerPhone(bill.customerPhone ?? '')
+      resetExchangeState()
+      try {
+        await onRefresh()
+      } catch (error) {
+        setSubmitError(
+          `Exchange bill saved, but the stock list could not be refreshed: ${error instanceof Error ? error.message : 'unknown error'}`,
+        )
+      }
+    } catch (error) {
+      setExchangeSubmitError(error instanceof Error ? error.message : 'Could not complete exchange bill.')
+    } finally {
+      setSavingExchange(false)
+    }
+  }
+
   function startEditingBill(bill: Bill) {
+    if (bill.is_exchange) return
     setEditingBill(bill)
     setCompletedBill(null)
     setCustomerName(bill.customerName)
@@ -404,8 +740,13 @@ export default function SellingPage({
       )
       const totalBuyingCost = snapshot.reduce(
         (total, bill) =>
-          total + bill.items.reduce(
+          total +
+          bill.items.reduce(
             (billCost, item) => billCost + item.buyingPrice * item.quantity,
+            0,
+          ) -
+          (bill.returned_items ?? []).reduce(
+            (returnCost, ret) => returnCost + ret.buying_price * ret.quantity,
             0,
           ),
         0,
@@ -444,11 +785,17 @@ export default function SellingPage({
             const billCost = bill.items.reduce(
               (total, item) => total + item.buyingPrice * item.quantity,
               0,
+            ) - (bill.returned_items ?? []).reduce(
+              (total, ret) => total + ret.buying_price * ret.quantity,
+              0,
             )
             const commission = bill.paymentMethod === 'card' ? bill.cardCommissionAmount : 0
+            const paymentLabel = bill.is_exchange
+              ? `EXCHANGE (${bill.grandTotal === 0 ? 'NO PAY' : bill.paymentMethod.toUpperCase()}${bill.original_bill_number ? ` · Ref: ${bill.original_bill_number}` : ''})`
+              : bill.paymentMethod.toUpperCase()
             return {
               billNumber: bill.billNumber,
-              paymentMethod: bill.paymentMethod.toUpperCase(),
+              paymentMethod: paymentLabel,
               dateTime: new Date(bill.createdAt).toLocaleString('en-LK'),
               servedBy: [...new Set(
                 bill.items.map((item) => item.workerName.trim()).filter(Boolean),
@@ -692,6 +1039,477 @@ export default function SellingPage({
               <span>+</span> Add next item
             </button>
           </section>
+
+          <section className="panel exchange-panel" aria-labelledby="exchange-section-title">
+            <button
+              type="button"
+              className="exchange-toggle-header"
+              aria-expanded={exchangeOpen}
+              onClick={() => setExchangeOpen((open) => !open)}
+            >
+              <div className="section-title">
+                <div className="section-icon icon-amber">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 1l4 4-4 4M3 11V9a4 4 0 0 1 4-4h14M7 23l-4-4 4-4M21 13v2a4 4 0 0 1-4 4H3" /></svg>
+                </div>
+                <div>
+                  <h2 id="exchange-section-title">Returns / Exchange (10-Day Policy)</h2>
+                  <p>Exchange items from a recent bill within 10 days (no cash refunds)</p>
+                </div>
+              </div>
+              <span className="exchange-toggle-label">{exchangeOpen ? 'Hide ▲' : 'Open ▼'}</span>
+            </button>
+
+            {exchangeOpen && (
+              <div className="exchange-body">
+                {/* Step 1: Find Original Bill */}
+                <div className="exchange-step">
+                  <h3>1. Find Original Bill</h3>
+                  <div className="exchange-lookup-row">
+                    <div className="bill-prefix-input">
+                      <span className="bill-prefix-badge">BILL-</span>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        placeholder="e.g. 1010"
+                        aria-label="Original bill number digits"
+                        value={billIdDigits}
+                        onChange={(event) => {
+                          const raw = event.target.value.replace(/^bill-/i, '')
+                          setBillIdDigits(raw.replace(/\D/g, ''))
+                          setExchangeLookupError('')
+                        }}
+                        onPaste={(event) => {
+                          event.preventDefault()
+                          const pasted = event.clipboardData.getData('text').trim().replace(/^bill-/i, '')
+                          setBillIdDigits(pasted.replace(/\D/g, ''))
+                          setExchangeLookupError('')
+                        }}
+                        onKeyDown={(event) => {
+                          if (event.key === 'Enter') {
+                            event.preventDefault()
+                            void handleLookupOriginalBill()
+                          }
+                        }}
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      className="button button-primary"
+                      disabled={lookingUpBill}
+                      onClick={() => void handleLookupOriginalBill()}
+                    >
+                      {lookingUpBill ? 'Finding...' : 'Find Bill'}
+                    </button>
+                  </div>
+                  {exchangeLookupError && (
+                    <p className="form-error" role="alert">{exchangeLookupError}</p>
+                  )}
+
+                  {exchangeLookup && (
+                    <div className="exchange-original-card">
+                      <div className="exchange-original-meta">
+                        <strong>{exchangeLookup.bill_number}</strong>
+                        <span>
+                          {new Date(exchangeLookup.created_at).toLocaleString('en-LK')}
+                        </span>
+                        <span className="exchange-eligible-badge">
+                          {exchangeLookup.days_ago === 0 ? 'Today' : `${exchangeLookup.days_ago} days ago`} (Eligible)
+                        </span>
+                      </div>
+                      <div className="table-scroll">
+                        <table className="data-table exchange-mini-table">
+                          <thead>
+                            <tr>
+                              <th>CODE</th>
+                              <th>ITEM</th>
+                              <th className="align-right">SOLD PRICE</th>
+                              <th className="align-right">RETURNED</th>
+                              <th className="align-right">REMAINING</th>
+                              <th />
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {exchangeLookup.items.map((item, index) => {
+                              const addedQty = returnedQtyByCode.get(normalizeItemCode(item.item_code)) ?? 0
+                              const selectable = item.remaining_returnable_qty > 0
+                              return (
+                                <tr key={`${item.item_code}-${index}`}>
+                                  <td><span className="item-code">{item.item_code}</span></td>
+                                  <td>{item.item_name}</td>
+                                  <td className="align-right">{formatMoney(item.sold_unit_price)}</td>
+                                  <td className="align-right">{item.already_returned_qty}</td>
+                                  <td className="align-right">
+                                    <strong>{item.remaining_returnable_qty}</strong>
+                                    {addedQty > 0 && <small className="exchange-in-cart"> ({addedQty} selected)</small>}
+                                  </td>
+                                  <td className="align-right">
+                                    <button
+                                      type="button"
+                                      className="button button-small"
+                                      disabled={!selectable}
+                                      onClick={() => {
+                                        setReturnCodeInput(item.item_code)
+                                        setReturnQtyInput('1')
+                                        setReturnItemError('')
+                                      }}
+                                    >
+                                      Select
+                                    </button>
+                                  </td>
+                                </tr>
+                              )
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Step 2: Returned Items */}
+                {exchangeLookup && (
+                  <>
+                    <div className="exchange-step">
+                      <h3>2. Returned Items (from {exchangeLookup.bill_number})</h3>
+                      <div className="exchange-add-row">
+                        <input
+                          className="table-input code-input"
+                          placeholder="Item code"
+                          aria-label="Returned item code"
+                          value={returnCodeInput}
+                          autoComplete="off"
+                          autoCapitalize="none"
+                          autoCorrect="off"
+                          spellCheck={false}
+                          onChange={(event) => {
+                            const nextCode = event.target.value
+                            setReturnCodeInput(nextCode)
+                            if (normalizeItemCode(nextCode) !== normalizeItemCode(returnCodeInput)) {
+                              setReturnQtyInput('1')
+                            }
+                            setReturnItemError('')
+                          }}
+                          onKeyDown={(event) => {
+                            if (event.key === 'Enter') {
+                              event.preventDefault()
+                              handleAddReturnItem()
+                            }
+                          }}
+                        />
+                        <input
+                          className="table-input quantity-input"
+                          type="number"
+                          min="1"
+                          step="1"
+                          aria-label="Return quantity"
+                          value={returnQtyInput}
+                          onChange={(event) => {
+                            setReturnQtyInput(event.target.value)
+                            setReturnItemError('')
+                          }}
+                          onBlur={() => {
+                            const qty = Number(returnQtyInput)
+                            if (!returnQtyInput.trim() || (Number.isFinite(qty) && qty < 1)) {
+                              setReturnQtyInput('1')
+                            }
+                          }}
+                        />
+                        <button
+                          type="button"
+                          className="button button-secondary"
+                          onClick={handleAddReturnItem}
+                        >
+                          Add Return
+                        </button>
+                      </div>
+                      {returnItemError && (
+                        <p className="field-error" role="alert">{returnItemError}</p>
+                      )}
+                      {returnCart.length > 0 && (
+                        <div className="table-scroll">
+                          <table className="data-table exchange-mini-table">
+                            <thead>
+                              <tr>
+                                <th>CODE</th>
+                                <th>ITEM</th>
+                                <th className="align-right">QTY</th>
+                                <th className="align-right">SOLD PRICE (LKR)</th>
+                                <th className="align-right">CREDIT (LKR)</th>
+                                <th />
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {returnCart.map((row) => (
+                                <tr key={row.id}>
+                                  <td><span className="item-code">{row.itemCode}</span></td>
+                                  <td>{row.itemName}</td>
+                                  <td className="align-right">{row.quantity}</td>
+                                  <td className="align-right">{formatMoney(row.unitPrice)}</td>
+                                  <td className="align-right"><strong>-{formatMoney(row.lineTotal)}</strong></td>
+                                  <td className="align-right">
+                                    <button
+                                      type="button"
+                                      className="icon-button remove-line-button"
+                                      aria-label={`Remove returned ${row.itemCode}`}
+                                      onClick={() => setReturnCart((current) => current.filter((entry) => entry.id !== row.id))}
+                                    >
+                                      ×
+                                    </button>
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                          <div className="exchange-subtotal-row">
+                            <span>Total Return Credit</span>
+                            <strong>-{formatMoney(exchangeReturnCredit)}</strong>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Step 3: Newly Bought Replacement Items */}
+                    <div className="exchange-step">
+                      <h3>3. Newly Bought Items (Replacements)</h3>
+                      <div className="exchange-add-row exchange-add-new-row">
+                        <input
+                          className="table-input code-input"
+                          list="stock-item-codes"
+                          placeholder="Item code"
+                          aria-label="Replacement item code"
+                          value={newCodeInput}
+                          autoComplete="off"
+                          autoCapitalize="none"
+                          autoCorrect="off"
+                          spellCheck={false}
+                          onChange={(event) => {
+                            const nextCode = event.target.value
+                            setNewCodeInput(nextCode)
+                            if (normalizeItemCode(nextCode) !== normalizeItemCode(newCodeInput)) {
+                              setNewQtyInput('1')
+                            }
+                            setNewItemError('')
+                          }}
+                          onKeyDown={(event) => {
+                            if (event.key === 'Enter') {
+                              event.preventDefault()
+                              handleAddExchangeNewItem()
+                            }
+                          }}
+                        />
+                        <input
+                          className="table-input quantity-input"
+                          type="number"
+                          min="1"
+                          step="1"
+                          aria-label="Replacement quantity"
+                          value={newQtyInput}
+                          onChange={(event) => {
+                            setNewQtyInput(event.target.value)
+                            setNewItemError('')
+                          }}
+                          onBlur={() => {
+                            const qty = Number(newQtyInput)
+                            if (!newQtyInput.trim() || (Number.isFinite(qty) && qty < 1)) {
+                              setNewQtyInput('1')
+                            }
+                          }}
+                        />
+                        <div className="price-input-wrap">
+                          <span>Rs</span>
+                          <input
+                            className="table-input price-input"
+                            type="number"
+                            min="0.01"
+                            step="0.01"
+                            placeholder="Selling price"
+                            aria-label="Replacement selling price"
+                            value={newPriceInput}
+                            onChange={(event) => {
+                              setNewPriceInput(event.target.value)
+                              setNewItemError('')
+                            }}
+                            onKeyDown={(event) => {
+                              if (event.key === 'Enter') {
+                                event.preventDefault()
+                                handleAddExchangeNewItem()
+                              }
+                            }}
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          className="button button-secondary"
+                          onClick={handleAddExchangeNewItem}
+                        >
+                          Add New Item
+                        </button>
+                      </div>
+                      {newCodeInput.trim() && (() => {
+                        const matchedStock = getStockItem(newCodeInput)
+                        return matchedStock ? (
+                          <p className="exchange-stock-hint">
+                            {matchedStock.name} — {Math.max(0, getExchangeAvailableStock(matchedStock))} available (incl. returns)
+                          </p>
+                        ) : null
+                      })()}
+                      {newItemError && (
+                        <p className="field-error" role="alert">{newItemError}</p>
+                      )}
+                      {exchangeNewCart.length > 0 && (
+                        <div className="table-scroll">
+                          <table className="data-table exchange-mini-table">
+                            <thead>
+                              <tr>
+                                <th>CODE</th>
+                                <th>ITEM</th>
+                                <th className="align-right">QTY</th>
+                                <th className="align-right">UNIT PRICE (LKR)</th>
+                                <th className="align-right">AMOUNT (LKR)</th>
+                                <th />
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {exchangeNewCart.map((row) => (
+                                <tr key={row.id}>
+                                  <td><span className="item-code">{row.itemCode}</span></td>
+                                  <td>{row.itemName}</td>
+                                  <td className="align-right">{row.quantity}</td>
+                                  <td className="align-right">{formatMoney(row.sellingPrice)}</td>
+                                  <td className="align-right"><strong>{formatMoney(row.rowTotal)}</strong></td>
+                                  <td className="align-right">
+                                    <button
+                                      type="button"
+                                      className="icon-button remove-line-button"
+                                      aria-label={`Remove replacement ${row.itemCode}`}
+                                      onClick={() => setExchangeNewCart((current) => current.filter((entry) => entry.id !== row.id))}
+                                    >
+                                      ×
+                                    </button>
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                          <div className="exchange-subtotal-row">
+                            <span>New Items Total</span>
+                            <strong>{formatMoney(exchangeNewItemsTotal)}</strong>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Step 4: Exchange Math & Checkout */}
+                    <div className="exchange-step exchange-summary-step">
+                      <h3>4. Exchange Summary &amp; Checkout</h3>
+                      <div className="exchange-breakdown">
+                        <div className="summary-row">
+                          <span>New Items Total</span>
+                          <strong>{formatMoney(exchangeNewItemsTotal)}</strong>
+                        </div>
+                        <div className="summary-row">
+                          <span>Returned Items Credit</span>
+                          <strong>− {formatMoney(exchangeReturnCredit)}</strong>
+                        </div>
+                        {exchangeUnusedCredit > 0 && (
+                          <div className="exchange-no-refund-banner" role="status">
+                            No Cash Refund Policy — Unused credit: {formatMoney(exchangeUnusedCredit)} (not refunded)
+                          </div>
+                        )}
+                        <div className="summary-row total-summary">
+                          <span>Extra to Pay</span>
+                          <strong>{formatMoney(exchangeExtraToPay)}</strong>
+                        </div>
+                      </div>
+
+                      <div className="exchange-checkout-controls">
+                        <label>
+                          Served By
+                          <select
+                            value={exchangeWorkerId}
+                            onChange={(event) => setExchangeWorkerId(event.target.value)}
+                          >
+                            <option value="">Select a worker</option>
+                            {workers.map((worker) => (
+                              <option key={worker.id} value={worker.id}>{worker.name}</option>
+                            ))}
+                          </select>
+                        </label>
+                        <label>
+                          Customer Mobile Number <span className="optional-label">OPTIONAL</span>
+                          <input
+                            type="tel"
+                            autoComplete="tel"
+                            maxLength={30}
+                            value={exchangeCustomerPhone}
+                            onChange={(event) => setExchangeCustomerPhone(event.target.value)}
+                            placeholder="e.g. 077 123 4567"
+                          />
+                        </label>
+                      </div>
+
+                      {exchangeExtraToPay === 0 ? (
+                        <p className="exchange-zero-pay-note">
+                          No extra payment required ({formatMoney(0)}). No card commission applies.
+                        </p>
+                      ) : (
+                        <>
+                          <fieldset className="payment-method-selector">
+                            <legend>Payment Method (Extra to Pay)</legend>
+                            <div className="payment-method-options">
+                              {(['cash', 'card'] as const).map((method) => (
+                                <label
+                                  key={`exchange-${method}`}
+                                  className={`payment-method-option ${exchangePaymentMethod === method ? 'active' : ''}`}
+                                >
+                                  <input
+                                    className="sr-only"
+                                    type="radio"
+                                    name="exchange-payment-method"
+                                    value={method}
+                                    checked={exchangePaymentMethod === method}
+                                    onChange={() => setExchangePaymentMethod(method)}
+                                  />
+                                  <span className="payment-method-check" aria-hidden="true">✓</span>
+                                  <span className="payment-method-option-text">
+                                    <strong>{method === 'cash' ? 'Cash' : 'Card'}</strong>
+                                    <small>{method === 'cash' ? 'Cash payment' : 'Bank card payment'}</small>
+                                  </span>
+                                </label>
+                              ))}
+                            </div>
+                          </fieldset>
+                          {exchangePaymentMethod === 'card' && (
+                            <p className="card-commission-estimate">
+                              Card Payment • {cardCommissionRate}% bank commission on extra paid: {formatMoney(exchangeCardCommissionEstimate)}
+                            </p>
+                          )}
+                        </>
+                      )}
+
+                      {exchangeSubmitError && (
+                        <p className="form-error" role="alert">{exchangeSubmitError}</p>
+                      )}
+                      <button
+                        type="button"
+                        className="button button-primary generate-button"
+                        disabled={
+                          savingExchange ||
+                          returnCart.length === 0 ||
+                          exchangeNewCart.length === 0 ||
+                          workers.length === 0 ||
+                          completedBill !== null
+                        }
+                        onClick={() => void handleCompleteExchange()}
+                      >
+                        {savingExchange ? 'Completing Exchange...' : 'Complete Exchange Bill'} <span>→</span>
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+          </section>
         </div>
 
         <aside className="panel checkout-panel">
@@ -802,9 +1620,16 @@ export default function SellingPage({
                 <tr key={bill.billNumber}>
                   <td><span className="history-bill-number">{bill.billNumber}</span></td>
                   <td>
-                    <span className={`payment-method-badge ${bill.paymentMethod === 'card' ? 'card' : 'cash'}`}>
-                      {bill.paymentMethod.toUpperCase()}
-                    </span>
+                    <div className="badge-stack">
+                      {bill.is_exchange && (
+                        <span className="exchange-badge">
+                          EXCHANGE{bill.original_bill_number ? ` · Ref: ${bill.original_bill_number}` : ''}
+                        </span>
+                      )}
+                      <span className={`payment-method-badge ${bill.is_exchange && bill.grandTotal === 0 ? 'nopay' : bill.paymentMethod === 'card' ? 'card' : 'cash'}`}>
+                        {bill.is_exchange && bill.grandTotal === 0 ? 'NO PAY' : bill.paymentMethod.toUpperCase()}
+                      </span>
+                    </div>
                   </td>
                   <td className="history-time">{formatBillTime(bill.createdAt)}</td>
                   <td className="history-customer">{bill.customerName || 'Walk-in Customer'}</td>
@@ -896,8 +1721,15 @@ export default function SellingPage({
               <div className="completed-bill-header-main">
                 <span className="completed-bill-check" aria-hidden="true">✓</span>
                 <div className="completed-bill-heading">
-                  <h2 id="completed-bill-title">Bill Receipt</h2>
-                  <span className="completed-bill-number">{completedBill.billNumber}</span>
+                  <h2 id="completed-bill-title">
+                    {completedBill.is_exchange ? 'Exchange Receipt' : 'Bill Receipt'}
+                  </h2>
+                  <div className="completed-bill-badges">
+                    <span className="completed-bill-number">{completedBill.billNumber}</span>
+                    {completedBill.is_exchange && (
+                      <span className="exchange-badge">EXCHANGE</span>
+                    )}
+                  </div>
                 </div>
               </div>
               <button
@@ -920,6 +1752,9 @@ export default function SellingPage({
 
                 <div className="completed-bill-meta">
                   <div><span>Bill Number</span><strong>{completedBill.billNumber}</strong></div>
+                  {completedBill.is_exchange && completedBill.original_bill_number && (
+                    <div><span>Original Bill</span><strong>{completedBill.original_bill_number}</strong></div>
+                  )}
                   <div>
                     <span>Date &amp; Time</span>
                     <strong>
@@ -937,40 +1772,113 @@ export default function SellingPage({
                   <div>
                     <span>Payment Method</span>
                     <strong>
-                      <span className={`completed-payment-badge ${completedBill.paymentMethod}`}>
-                        {completedBill.paymentMethod.toUpperCase()}
+                      <span className={`completed-payment-badge ${completedBill.is_exchange && completedBill.grandTotal === 0 ? 'nopay' : completedBill.paymentMethod}`}>
+                        {completedBill.is_exchange && completedBill.grandTotal === 0 ? 'NO PAY' : completedBill.paymentMethod.toUpperCase()}
                       </span>
                     </strong>
                   </div>
                 </div>
 
-                <table className="completed-receipt-table">
-                  <thead>
-                    <tr>
-                      <th>Code</th>
-                      <th>Item</th>
-                      <th>Qty</th>
-                      <th>Unit Price</th>
-                      <th>Amount</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {completedBill.items.map((item, index) => (
-                      <tr key={`${item.code}-${index}`}>
-                        <td>{item.code}</td>
-                        <td>{item.name}</td>
-                        <td>{item.quantity}</td>
-                        <td>{formatMoney(item.sellingPrice)}</td>
-                        <td>{formatMoney(item.rowTotal)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+                {completedBill.is_exchange ? (
+                  <>
+                    <p className="completed-receipt-section-title">Returned Items</p>
+                    <table className="completed-receipt-table">
+                      <thead>
+                        <tr>
+                          <th>Code</th>
+                          <th>Item</th>
+                          <th>Qty</th>
+                          <th>Sold Price</th>
+                          <th>Credit</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {(completedBill.returned_items ?? []).map((item, index) => (
+                          <tr key={`${item.item_code}-${index}`}>
+                            <td>{item.item_code}</td>
+                            <td>{item.item_name}</td>
+                            <td>{item.quantity}</td>
+                            <td>{formatMoney(item.unit_price)}</td>
+                            <td>-{formatMoney(item.line_total)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                    <div className="completed-receipt-subtotal">
+                      <span>Return Credit Subtotal</span>
+                      <strong>-{formatMoney(completedBill.return_credit_amount ?? 0)}</strong>
+                    </div>
 
-                <div className="completed-receipt-grand-total">
-                  <span>Grand Total (LKR)</span>
-                  <strong>{formatMoney(completedBill.grandTotal)}</strong>
-                </div>
+                    <p className="completed-receipt-section-title">New Items</p>
+                    <table className="completed-receipt-table">
+                      <thead>
+                        <tr>
+                          <th>Code</th>
+                          <th>Item</th>
+                          <th>Qty</th>
+                          <th>Unit Price</th>
+                          <th>Amount</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {completedBill.items.map((item, index) => (
+                          <tr key={`${item.code}-${index}`}>
+                            <td>{item.code}</td>
+                            <td>{item.name}</td>
+                            <td>{item.quantity}</td>
+                            <td>{formatMoney(item.sellingPrice)}</td>
+                            <td>{formatMoney(item.rowTotal)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                    <div className="completed-receipt-subtotal">
+                      <span>New Items Total</span>
+                      <strong>{formatMoney(completedBill.new_items_total ?? completedBill.grandTotal)}</strong>
+                    </div>
+
+                    {(completedBill.return_credit_amount ?? 0) > (completedBill.new_items_total ?? completedBill.grandTotal) && (
+                      <p className="exchange-no-refund-banner">
+                        No Cash Refund — Unused Credit: {formatMoney((completedBill.return_credit_amount ?? 0) - (completedBill.new_items_total ?? completedBill.grandTotal))}
+                      </p>
+                    )}
+
+                    <div className="completed-receipt-grand-total">
+                      <span>Extra Paid (LKR)</span>
+                      <strong>{formatMoney(completedBill.grandTotal)}</strong>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <table className="completed-receipt-table">
+                      <thead>
+                        <tr>
+                          <th>Code</th>
+                          <th>Item</th>
+                          <th>Qty</th>
+                          <th>Unit Price</th>
+                          <th>Amount</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {completedBill.items.map((item, index) => (
+                          <tr key={`${item.code}-${index}`}>
+                            <td>{item.code}</td>
+                            <td>{item.name}</td>
+                            <td>{item.quantity}</td>
+                            <td>{formatMoney(item.sellingPrice)}</td>
+                            <td>{formatMoney(item.rowTotal)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+
+                    <div className="completed-receipt-grand-total">
+                      <span>Grand Total (LKR)</span>
+                      <strong>{formatMoney(completedBill.grandTotal)}</strong>
+                    </div>
+                  </>
+                )}
                 <p className="completed-receipt-thanks">Thank you for shopping with us!</p>
               </article>
             </div>
@@ -1010,13 +1918,15 @@ export default function SellingPage({
                 >
                   Download PDF
                 </button>
-                <button
-                  type="button"
-                  className="button completed-action-edit"
-                  onClick={() => startEditingBill(completedBill)}
-                >
-                  Edit Bill
-                </button>
+                {!completedBill.is_exchange && (
+                  <button
+                    type="button"
+                    className="button completed-action-edit"
+                    onClick={() => startEditingBill(completedBill)}
+                  >
+                    Edit Bill
+                  </button>
+                )}
                 <button
                   type="button"
                   className="button completed-action-done"

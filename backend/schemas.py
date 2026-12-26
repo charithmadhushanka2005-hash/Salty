@@ -134,6 +134,58 @@ class BillItemResponse(BaseModel):
     row_total: float
 
 
+class BillReturnItemInput(BaseModel):
+    item_code: str = Field(min_length=1)
+    quantity: int = Field(ge=1)
+
+    @field_validator("item_code", mode="before")
+    @classmethod
+    def validate_item_code(cls, value: str) -> str:
+        return normalize_item_code(value) if isinstance(value, str) else value
+
+
+class BillReturnItemResponse(BaseModel):
+    id: int
+    item_code: str
+    item_name: str
+    quantity: int
+    unit_price: float
+    buying_price: float
+    line_total: float
+    original_bill_id: Optional[int] = None
+    original_bill_item_id: Optional[int] = None
+
+
+class ReturnLookupItem(BaseModel):
+    item_code: str
+    item_name: str
+    sold_qty: int
+    already_returned_qty: int
+    remaining_returnable_qty: int
+    sold_unit_price: float
+
+
+class ReturnLookupResponse(BaseModel):
+    bill_id: int
+    bill_number: str
+    created_at: str
+    days_ago: int
+    grand_total: float
+    payment_method: Literal["cash", "card"]
+    customer_phone: Optional[str] = None
+    worker_name: str
+    items: List[ReturnLookupItem]
+
+
+class ExchangeBillCreate(BaseModel):
+    original_bill_id: int = Field(gt=0)
+    returned_items: List[BillReturnItemInput] = Field(default_factory=list)
+    new_items: List[SaleItemCreate] = Field(default_factory=list)
+    payment_method: Literal["cash", "card"] = "cash"
+    customer_name: str = Field(default="", max_length=200)
+    customer_phone: Optional[str] = Field(default=None, max_length=30)
+
+
 class BillResponse(BaseModel):
     id: int
     bill_number: str
@@ -144,7 +196,13 @@ class BillResponse(BaseModel):
     card_commission_amount: float
     created_at: str
     grand_total: float
+    is_exchange: bool = False
+    original_bill_id: Optional[int] = None
+    original_bill_number: Optional[str] = None
+    return_credit_amount: float = 0.0
+    new_items_total: float = 0.0
     items: List[BillItemResponse]
+    returned_items: List[BillReturnItemResponse] = Field(default_factory=list)
 
 
 class ShopRegisterRequest(BaseModel):

@@ -158,6 +158,13 @@ function billItemCommissions(bill: Bill): number[] {
   })
 }
 
+function billReturnedCost(bill: Bill): number {
+  return (bill.returned_items ?? []).reduce(
+    (total, item) => total + item.buying_price * item.quantity,
+    0,
+  )
+}
+
 function totalsForBills(bills: Bill[]): Totals {
   const totals = bills.reduce((current, bill) => {
     current.income += bill.grandTotal
@@ -168,6 +175,7 @@ function totalsForBills(bills: Bill[]): Totals {
       current.quantity += item.quantity
       current.cost += item.buyingPrice * item.quantity
     }
+    current.cost -= billReturnedCost(bill)
     return current
   }, emptyTotals())
   totals.profit = totals.income - totals.cost - totals.bankCommission
@@ -249,11 +257,12 @@ function makeChartPoints(
     for (const bill of bills) {
       const hour = new Date(bill.createdAt).getHours()
       hours[hour].income += bill.grandTotal
-      const commissions = billItemCommissions(bill)
-      bill.items.forEach((item, index) => {
-        hours[hour].profit +=
-          (item.sellingPrice - item.buyingPrice) * item.quantity - commissions[index]
-      })
+      const billCost = bill.items.reduce(
+        (sum, item) => sum + item.buyingPrice * item.quantity,
+        0,
+      ) - billReturnedCost(bill)
+      const commission = bill.paymentMethod === 'card' ? bill.cardCommissionAmount : 0
+      hours[hour].profit += bill.grandTotal - billCost - commission
     }
     return hours
   }
@@ -269,11 +278,12 @@ function makeChartPoints(
     for (const bill of bills) {
       const day = new Date(bill.createdAt).getDate() - 1
       days[day].income += bill.grandTotal
-      const commissions = billItemCommissions(bill)
-      bill.items.forEach((item, index) => {
-        days[day].profit +=
-          (item.sellingPrice - item.buyingPrice) * item.quantity - commissions[index]
-      })
+      const billCost = bill.items.reduce(
+        (sum, item) => sum + item.buyingPrice * item.quantity,
+        0,
+      ) - billReturnedCost(bill)
+      const commission = bill.paymentMethod === 'card' ? bill.cardCommissionAmount : 0
+      days[day].profit += bill.grandTotal - billCost - commission
     }
     return days
   }
@@ -287,11 +297,12 @@ function makeChartPoints(
   for (const bill of bills) {
     const month = new Date(bill.createdAt).getMonth()
     months[month].income += bill.grandTotal
-    const commissions = billItemCommissions(bill)
-    bill.items.forEach((item, index) => {
-      months[month].profit +=
-        (item.sellingPrice - item.buyingPrice) * item.quantity - commissions[index]
-    })
+    const billCost = bill.items.reduce(
+      (sum, item) => sum + item.buyingPrice * item.quantity,
+      0,
+    ) - billReturnedCost(bill)
+    const commission = bill.paymentMethod === 'card' ? bill.cardCommissionAmount : 0
+    months[month].profit += bill.grandTotal - billCost - commission
   }
   return months
 }
@@ -622,9 +633,12 @@ export default function DashboardPage({
         .sort((first, second) => first.createdAt.localeCompare(second.createdAt))
         .flatMap((bill) => {
           const commissions = billItemCommissions(bill)
-          return bill.items.map((item, index) => ({
+          const paymentLabel = bill.is_exchange
+            ? `EXCHANGE (${bill.grandTotal === 0 ? 'NO PAY' : bill.paymentMethod.toUpperCase()}${bill.original_bill_number ? ` · Ref: ${bill.original_bill_number}` : ''})`
+            : bill.paymentMethod.toUpperCase()
+          const newRows = bill.items.map((item, index) => ({
             billNumber: bill.billNumber,
-            paymentMethod: bill.paymentMethod.toUpperCase(),
+            paymentMethod: paymentLabel,
             dateTime: formatBillDateTime(bill.createdAt),
             servedBy: item.workerName || 'Unassigned',
             code: item.code,
@@ -638,6 +652,21 @@ export default function DashboardPage({
               (item.sellingPrice - item.buyingPrice) * item.quantity - commissions[index],
             ),
           }))
+          const returnRows = (bill.returned_items ?? []).map((ret) => ({
+            billNumber: bill.billNumber,
+            paymentMethod: `RETURN (${bill.original_bill_number || '—'})`,
+            dateTime: formatBillDateTime(bill.createdAt),
+            servedBy: billWorkerNames(bill),
+            code: ret.item_code,
+            itemName: `${ret.item_name} (Returned)`,
+            quantity: -ret.quantity,
+            unitPrice: formatPdfMoney(ret.unit_price),
+            amount: `-${formatPdfMoney(ret.line_total)}`,
+            cost: `-${formatPdfMoney(ret.buying_price * ret.quantity)}`,
+            commission: formatPdfMoney(0),
+            profit: formatPdfMoney(ret.buying_price * ret.quantity - ret.line_total),
+          }))
+          return [...returnRows, ...newRows]
         })
       generateBrandedPdf({
         shopName,
@@ -801,14 +830,17 @@ export default function DashboardPage({
                 const billCost = bill.items.reduce(
                   (total, item) => total + item.buyingPrice * item.quantity,
                   0,
-                )
+                ) - billReturnedCost(bill)
                 const commission = bill.paymentMethod === 'card'
                   ? bill.cardCommissionAmount
                   : 0
+                const paymentLabel = bill.is_exchange
+                  ? `EXCHANGE (${bill.grandTotal === 0 ? 'NO PAY' : bill.paymentMethod.toUpperCase()}${bill.original_bill_number ? ` · Ref: ${bill.original_bill_number}` : ''})`
+                  : bill.paymentMethod.toUpperCase()
                 return {
                   billNumber: bill.billNumber,
                   dateTime: formatBillDateTime(bill.createdAt),
-                  paymentMethod: bill.paymentMethod.toUpperCase(),
+                  paymentMethod: paymentLabel,
                   worker: billWorkerNames(bill),
                   items: bill.items.map((item) => `${item.name} × ${item.quantity}`).join(', '),
                   total: formatPdfMoney(bill.grandTotal),
@@ -1054,7 +1086,18 @@ export default function DashboardPage({
                     <tr key={bill.billNumber}>
                       <td><span className="item-code">{bill.billNumber}</span></td>
                       <td>{new Date(bill.createdAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</td>
-                      <td><span className={`payment-method-badge ${bill.paymentMethod === 'card' ? 'card' : 'cash'}`}>{bill.paymentMethod.toUpperCase()}</span></td>
+                      <td>
+                        <div className="badge-stack">
+                          {bill.is_exchange && (
+                            <span className="exchange-badge">
+                              EXCHANGE{bill.original_bill_number ? ` · ${bill.original_bill_number}` : ''}
+                            </span>
+                          )}
+                          <span className={`payment-method-badge ${bill.is_exchange && bill.grandTotal === 0 ? 'nopay' : bill.paymentMethod === 'card' ? 'card' : 'cash'}`}>
+                            {bill.is_exchange && bill.grandTotal === 0 ? 'NO PAY' : bill.paymentMethod.toUpperCase()}
+                          </span>
+                        </div>
+                      </td>
                       <td>{bill.customerName || 'Walk-in customer'}</td>
                       <td>{bill.items.reduce((quantity, item) => quantity + item.quantity, 0)} pcs</td>
                       <td className="align-right table-money">{formatMoney(dayBillIncomes.get(bill.billNumber) ?? 0)}</td>

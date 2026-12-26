@@ -135,6 +135,11 @@ class Bill(Base):
     card_commission_amount = Column(Float, nullable=False, default=0.0)
     created_at = Column(String(100), nullable=False)
     grand_total = Column(Float, nullable=False)
+    is_exchange = Column(Boolean, nullable=False, default=False)
+    original_bill_id = Column(Integer, nullable=True, index=True)
+    original_bill_number = Column(String(40), nullable=True)
+    return_credit_amount = Column(Float, nullable=False, default=0.0)
+    new_items_total = Column(Float, nullable=False, default=0.0)
 
     shop = relationship("ShopAccount", back_populates="bills")
     items = relationship(
@@ -142,6 +147,13 @@ class Bill(Base):
         back_populates="bill",
         cascade="all, delete-orphan",
         order_by="BillItem.id",
+    )
+    returned_items = relationship(
+        "BillReturnItem",
+        foreign_keys="BillReturnItem.exchange_bill_id",
+        back_populates="exchange_bill",
+        cascade="all, delete-orphan",
+        order_by="BillReturnItem.id",
     )
 
 
@@ -166,6 +178,50 @@ class BillItem(Base):
     worker_name = Column(String(150), nullable=False)
 
     bill = relationship("Bill", back_populates="items")
+
+
+class BillReturnItem(Base):
+    __tablename__ = "bill_return_items"
+    __table_args__ = (
+        Index(
+            "ix_bill_return_items_shop_id_original_bill_id",
+            "shop_id",
+            "original_bill_id",
+        ),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    shop_id = Column(
+        Integer,
+        ForeignKey("shops.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    exchange_bill_id = Column(
+        Integer,
+        ForeignKey("bills.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    original_bill_id = Column(
+        Integer,
+        ForeignKey("bills.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    original_bill_item_id = Column(Integer, nullable=True)
+    stock_item_id = Column(Integer, nullable=True)
+    item_code = Column(String(40), nullable=False)
+    item_name = Column(String(160), nullable=False)
+    quantity = Column(Integer, nullable=False)
+    unit_price = Column(Float, nullable=False)
+    buying_price = Column(Float, nullable=False)
+    line_total = Column(Float, nullable=False)
+
+    exchange_bill = relationship(
+        "Bill",
+        foreign_keys=[exchange_bill_id],
+        back_populates="returned_items",
+    )
 
 
 class AppSetting(Base):

@@ -3,9 +3,12 @@ import type {
   AuthUser,
   Bill,
   BillLineItem,
+  BillReturnItem,
   Category,
+  ExchangeBillCreate,
   HostOverview,
   PaymentMethod,
+  ReturnLookupResponse,
   ShopCategory,
   StockItem,
   Worker,
@@ -241,6 +244,12 @@ interface ApiBill {
   card_commission_amount: number
   items: ApiBillItem[]
   grand_total: number
+  is_exchange?: boolean
+  original_bill_id?: number | null
+  original_bill_number?: string | null
+  return_credit_amount?: number
+  new_items_total?: number
+  returned_items?: BillReturnItem[]
 }
 
 export interface SaleRequest {
@@ -389,6 +398,12 @@ function mapBill(bill: ApiBill): Bill {
     cardCommissionAmount: bill.card_commission_amount,
     items: bill.items.map(mapBillItem),
     grandTotal: bill.grand_total,
+    is_exchange: Boolean(bill.is_exchange),
+    original_bill_id: bill.original_bill_id ?? null,
+    original_bill_number: bill.original_bill_number ?? null,
+    return_credit_amount: bill.return_credit_amount ?? 0,
+    new_items_total: bill.new_items_total ?? bill.grand_total,
+    returned_items: bill.returned_items ?? [],
   }
 }
 
@@ -543,6 +558,39 @@ export async function updateBill(
       items: payload.items.map((item) => ({
         ...item,
         item_code: normalizeItemCode(item.item_code),
+        worker_id: Number(item.worker_id),
+      })),
+    }),
+  })
+  return mapBill(bill)
+}
+
+export async function lookupBillForReturn(
+  billNumberDigits: string,
+): Promise<ReturnLookupResponse> {
+  return apiFetch<ReturnLookupResponse>(
+    `/bills/return-lookup/${encodeURIComponent(billNumberDigits.trim())}`,
+  )
+}
+
+export async function createExchangeBill(
+  payload: ExchangeBillCreate,
+): Promise<Bill> {
+  const bill = await apiFetch<ApiBill>('/bills/exchange', {
+    method: 'POST',
+    body: JSON.stringify({
+      original_bill_id: payload.original_bill_id,
+      payment_method: payload.payment_method,
+      customer_name: payload.customer_name ?? '',
+      customer_phone: payload.customer_phone ?? '',
+      returned_items: payload.returned_items.map((item) => ({
+        item_code: normalizeItemCode(item.item_code),
+        quantity: item.quantity,
+      })),
+      new_items: payload.new_items.map((item) => ({
+        item_code: normalizeItemCode(item.item_code),
+        quantity: item.quantity,
+        selling_price: item.selling_price,
         worker_id: Number(item.worker_id),
       })),
     }),

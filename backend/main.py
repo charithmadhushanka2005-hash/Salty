@@ -35,6 +35,7 @@ from models import (
     DEFAULT_CATEGORIES,
     Bill,
     BillItem,
+    BillReturnItem,
     ShopAccount,
     ShopCategory,
     StockItem,
@@ -47,13 +48,17 @@ from schemas import (
     BillCreate,
     BillItemResponse,
     BillResponse,
+    BillReturnItemResponse,
     BillUpdate,
     CategoryCreate,
     CategoryResponse,
+    ExchangeBillCreate,
     HostOverviewResponse,
     HostStorageResponse,
     HostShopSummary,
     RestockRequest,
+    ReturnLookupItem,
+    ReturnLookupResponse,
     ShopLoginRequest,
     ShopRegisterRequest,
     ShopSettingsUpdate,
@@ -71,6 +76,8 @@ from schemas import (
 HOST_ADMIN_PASSWORD = os.getenv("HOST_ADMIN_PASSWORD")
 MAX_BACKUP_BYTES = 10 * 1024 * 1024
 NEON_FREE_QUOTA_BYTES = 1024 * 1024 * 1024
+SRI_LANKA_TZ = timezone(timedelta(hours=5, minutes=30))
+RETURN_WINDOW_DAYS = 10
 POSTGRES_TABLE_STORAGE_QUERY = """
     SELECT relname AS table_name,
            pg_total_relation_size(relid)::BIGINT AS size_bytes,
@@ -524,6 +531,9 @@ def delete_shop_as_host(
             db.query(BillItem).filter(BillItem.bill_id.in_(bill_ids)).delete(
                 synchronize_session=False
             )
+        db.query(BillReturnItem).filter(BillReturnItem.shop_id == shop.id).delete(
+            synchronize_session=False
+        )
         db.query(Bill).filter(Bill.shop_id == shop.id).delete(
             synchronize_session=False
         )
@@ -578,6 +588,80 @@ def next_item_code(db: Session, shop_id: int, category: str) -> str:
     return normalize_item_code(f"{prefix}{highest + 1:03d}")
 
 
+def calculate_bill_days_ago(created_at_str: str) -> int:
+    normalized = (
+        created_at_str[:-1] + "+00:00"
+        if created_at_str.endswith("Z")
+        else created_at_str
+    )
+    bill_dt = datetime.fromisoformat(normalized)
+    if bill_dt.tzinfo is None:
+        bill_dt = bill_dt.replace(tzinfo=timezone.utc)
+    bill_dt_sl = bill_dt.astimezone(SRI_LANKA_TZ)
+    now_sl = datetime.now(SRI_LANKA_TZ)
+    return (now_sl.date() - bill_dt_sl.date()).days
+
+
+def parse_bill_number_digits(raw_input: str) -> str:
+    cleaned = raw_input.strip()
+    if cleaned.upper().startswith("BILL-"):
+        cleaned = cleaned[5:].strip()
+    if not cleaned or not re.fullmatch(r"\d+", cleaned):
+        raise HTTPException(
+            status_code=400,
+            detail="Enter a valid numeric bill ID (digits only, e.g., 1010).",
+        )
+    return cleaned
+
+
+def compute_original_bill_return_state(
+    db: Session, shop_id: int, original_bill: Bill
+) -> list[dict]:
+    existing_returns = (
+        db.query(
+            BillReturnItem.original_bill_item_id,
+            BillReturnItem.item_code,
+            BillReturnItem.quantity,
+        )
+        .filter(
+            BillReturnItem.shop_id == shop_id,
+            BillReturnItem.original_bill_id == original_bill.id,
+        )
+        .all()
+    )
+    returned_by_item_id: dict[int, int] = {}
+    legacy_returned_by_code: dict[str, int] = {}
+    for orig_item_id, item_code, qty in existing_returns:
+        if orig_item_id is not None:
+            returned_by_item_id[orig_item_id] = (
+                returned_by_item_id.get(orig_item_id, 0) + qty
+            )
+        else:
+            norm = normalize_item_code(item_code)
+            legacy_returned_by_code[norm] = legacy_returned_by_code.get(norm, 0) + qty
+
+    state = []
+    for item in original_bill.items:
+        norm_code = normalize_item_code(item.item_code)
+        already = min(item.quantity, returned_by_item_id.get(item.id, 0))
+        remaining = item.quantity - already
+        if remaining > 0 and legacy_returned_by_code.get(norm_code, 0) > 0:
+            consume = min(remaining, legacy_returned_by_code[norm_code])
+            already += consume
+            remaining -= consume
+            legacy_returned_by_code[norm_code] -= consume
+        state.append(
+            {
+                "bill_item": item,
+                "norm_code": norm_code,
+                "sold_qty": item.quantity,
+                "already_returned_qty": already,
+                "remaining_qty": remaining,
+            }
+        )
+    return state
+
+
 def serialize_bill(bill: Bill) -> BillResponse:
     return BillResponse(
         id=bill.id,
@@ -589,6 +673,11 @@ def serialize_bill(bill: Bill) -> BillResponse:
         card_commission_amount=bill.card_commission_amount,
         created_at=bill.created_at,
         grand_total=bill.grand_total,
+        is_exchange=bool(bill.is_exchange),
+        original_bill_id=bill.original_bill_id,
+        original_bill_number=bill.original_bill_number,
+        return_credit_amount=float(bill.return_credit_amount or 0.0),
+        new_items_total=float(bill.new_items_total or 0.0),
         items=[
             BillItemResponse(
                 id=item.id,
@@ -604,6 +693,20 @@ def serialize_bill(bill: Bill) -> BillResponse:
                 row_total=round(item.quantity * item.selling_price, 2),
             )
             for item in bill.items
+        ],
+        returned_items=[
+            BillReturnItemResponse(
+                id=ret.id,
+                item_code=ret.item_code,
+                item_name=ret.item_name,
+                quantity=ret.quantity,
+                unit_price=ret.unit_price,
+                buying_price=ret.buying_price,
+                line_total=ret.line_total,
+                original_bill_id=ret.original_bill_id,
+                original_bill_item_id=ret.original_bill_item_id,
+            )
+            for ret in (bill.returned_items or [])
         ],
     )
 
@@ -888,13 +991,385 @@ def list_bills(
         )
 
     bills = (
-        query.options(selectinload(Bill.items))
+        query.options(selectinload(Bill.items), selectinload(Bill.returned_items))
         .order_by(Bill.created_at.desc(), Bill.id.desc())
         .offset(offset)
         .limit(limit)
         .all()
     )
     return [serialize_bill(bill) for bill in bills]
+
+
+@app.get("/api/bills/return-lookup/{bill_number_input}", response_model=ReturnLookupResponse)
+def lookup_bill_for_return(
+    bill_number_input: str,
+    current_shop: ShopAccount = Depends(get_current_shop),
+    db: Session = Depends(get_db),
+):
+    digits = parse_bill_number_digits(bill_number_input)
+    target = f"BILL-{digits}"
+    bill = (
+        db.query(Bill)
+        .options(selectinload(Bill.items))
+        .filter(
+            Bill.shop_id == current_shop.id,
+            func.upper(Bill.bill_number) == target,
+        )
+        .first()
+    )
+    if bill is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Bill {target} was not found in your shop.",
+        )
+
+    days_ago = calculate_bill_days_ago(bill.created_at)
+    if days_ago > RETURN_WINDOW_DAYS:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Return period expired. {bill.bill_number} is {days_ago} days old "
+                f"({RETURN_WINDOW_DAYS}-day limit)."
+            ),
+        )
+
+    line_states = compute_original_bill_return_state(db, current_shop.id, bill)
+    grouped: dict[tuple[str, float], ReturnLookupItem] = {}
+    for entry in line_states:
+        item = entry["bill_item"]
+        key = (entry["norm_code"], round(float(item.selling_price), 2))
+        existing = grouped.get(key)
+        if existing is None:
+            grouped[key] = ReturnLookupItem(
+                item_code=entry["norm_code"],
+                item_name=item.item_name,
+                sold_qty=entry["sold_qty"],
+                already_returned_qty=entry["already_returned_qty"],
+                remaining_returnable_qty=entry["remaining_qty"],
+                sold_unit_price=float(item.selling_price),
+            )
+        else:
+            existing.sold_qty += entry["sold_qty"]
+            existing.already_returned_qty += entry["already_returned_qty"]
+            existing.remaining_returnable_qty += entry["remaining_qty"]
+
+    worker_names = list(
+        dict.fromkeys(
+            item.worker_name.strip()
+            for item in bill.items
+            if item.worker_name and item.worker_name.strip()
+        )
+    )
+    return ReturnLookupResponse(
+        bill_id=bill.id,
+        bill_number=bill.bill_number,
+        created_at=bill.created_at,
+        days_ago=max(0, days_ago),
+        grand_total=float(bill.grand_total),
+        payment_method=bill.payment_method,
+        customer_phone=bill.customer_phone,
+        worker_name=", ".join(worker_names) if worker_names else "Unassigned",
+        items=list(grouped.values()),
+    )
+
+
+@app.post("/api/bills/exchange", response_model=BillResponse, status_code=status.HTTP_201_CREATED)
+def create_exchange_bill(
+    payload: ExchangeBillCreate,
+    current_shop: ShopAccount = Depends(get_current_shop),
+    db: Session = Depends(get_db),
+):
+    if not payload.returned_items:
+        raise HTTPException(
+            status_code=400,
+            detail="Add at least one returned item from the original bill.",
+        )
+    if not payload.new_items:
+        raise HTTPException(
+            status_code=400,
+            detail="Add at least one replacement item to complete the exchange.",
+        )
+
+    try:
+        original_bill = (
+            db.query(Bill)
+            .options(selectinload(Bill.items))
+            .filter(
+                Bill.id == payload.original_bill_id,
+                Bill.shop_id == current_shop.id,
+            )
+            .with_for_update()
+            .first()
+        )
+        if original_bill is None:
+            raise HTTPException(
+                status_code=404,
+                detail="Original bill was not found in your shop.",
+            )
+
+        days_ago = calculate_bill_days_ago(original_bill.created_at)
+        if days_ago > RETURN_WINDOW_DAYS:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"Return period expired. {original_bill.bill_number} is {days_ago} days old "
+                    f"({RETURN_WINDOW_DAYS}-day limit)."
+                ),
+            )
+
+        # 1. Aggregate returned items by normalized code
+        requested_returns_by_code: dict[str, int] = {}
+        for ret_line in payload.returned_items:
+            norm_code = normalize_item_code(ret_line.item_code)
+            requested_returns_by_code[norm_code] = (
+                requested_returns_by_code.get(norm_code, 0) + ret_line.quantity
+            )
+
+        # 2. Match returned items against original bill remaining returnable quantities
+        line_states = compute_original_bill_return_state(
+            db, current_shop.id, original_bill
+        )
+        states_by_code: dict[str, list[dict]] = {}
+        for entry in line_states:
+            states_by_code.setdefault(entry["norm_code"], []).append(entry)
+
+        return_rows_to_create: list[dict] = []
+        for norm_code, qty_needed in requested_returns_by_code.items():
+            candidates = states_by_code.get(norm_code)
+            if not candidates:
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        f"Item {norm_code} was not found on "
+                        f"{original_bill.bill_number}."
+                    ),
+                )
+            total_remaining = sum(entry["remaining_qty"] for entry in candidates)
+            if qty_needed > total_remaining:
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        f"Cannot return {qty_needed} of {norm_code}. "
+                        f"Remaining returnable quantity: {total_remaining}."
+                    ),
+                )
+            remaining_to_allocate = qty_needed
+            for entry in candidates:
+                if remaining_to_allocate <= 0:
+                    break
+                take = min(entry["remaining_qty"], remaining_to_allocate)
+                if take <= 0:
+                    continue
+                orig_item = entry["bill_item"]
+                unit_price = float(orig_item.selling_price)
+                buying_price = float(orig_item.buying_price)
+                return_rows_to_create.append(
+                    {
+                        "original_bill_item_id": orig_item.id,
+                        "stock_item_id": orig_item.stock_item_id,
+                        "item_code": norm_code,
+                        "item_name": orig_item.item_name,
+                        "quantity": take,
+                        "unit_price": unit_price,
+                        "buying_price": buying_price,
+                        "line_total": round(unit_price * take, 2),
+                    }
+                )
+                entry["remaining_qty"] -= take
+                remaining_to_allocate -= take
+
+        # 3. Load and lock all involved StockItem rows for this shop
+        new_codes = {
+            normalize_item_code(line.item_code) for line in payload.new_items
+        }
+        all_involved_codes = set(requested_returns_by_code.keys()) | new_codes
+        all_involved_stock_ids = {
+            row["stock_item_id"]
+            for row in return_rows_to_create
+            if row["stock_item_id"] is not None
+        }
+        stock_query = db.query(StockItem).filter(
+            StockItem.shop_id == current_shop.id
+        )
+        if all_involved_stock_ids:
+            stock_query = stock_query.filter(
+                func.lower(StockItem.code).in_(all_involved_codes)
+                | StockItem.id.in_(all_involved_stock_ids)
+            )
+        else:
+            stock_query = stock_query.filter(
+                func.lower(StockItem.code).in_(all_involved_codes)
+            )
+        locked_stock = (
+            stock_query.order_by(StockItem.id).with_for_update().all()
+        )
+        stock_by_code: dict[str, StockItem] = {
+            normalize_item_code(item.code): item for item in locked_stock
+        }
+        stock_by_id: dict[int, StockItem] = {
+            item.id: item for item in locked_stock
+        }
+
+        # 4. FIRST add returned quantities back to matching StockItem rows
+        for row in return_rows_to_create:
+            stock_item = (
+                stock_by_id.get(row["stock_item_id"])
+                if row["stock_item_id"] is not None
+                else None
+            )
+            if stock_item is None:
+                stock_item = stock_by_code.get(row["item_code"])
+            if stock_item is not None:
+                stock_item.quantity += row["quantity"]
+                row["stock_item_id"] = stock_item.id
+
+        # 5. NEXT validate workers and new items stock (after returns added back)
+        worker_by_id: dict[int, Worker] = {}
+        requested_new_by_stock: dict[int, int] = {}
+        resolved_new = []
+        for line in payload.new_items:
+            norm_code = normalize_item_code(line.item_code)
+            stock_item = stock_by_code.get(norm_code)
+            if stock_item is None:
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"Stock item {line.item_code} was not found.",
+                )
+            worker = worker_by_id.get(line.worker_id)
+            if worker is None:
+                worker = (
+                    db.query(Worker)
+                    .filter(
+                        Worker.id == line.worker_id,
+                        Worker.shop_id == current_shop.id,
+                        Worker.is_active.is_(True),
+                    )
+                    .first()
+                )
+                if worker is None:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Worker {line.worker_id} is not active.",
+                    )
+                worker_by_id[worker.id] = worker
+            requested_new_by_stock[stock_item.id] = (
+                requested_new_by_stock.get(stock_item.id, 0) + line.quantity
+            )
+            resolved_new.append((line, stock_item, worker))
+
+        for _, stock_item, _ in resolved_new:
+            if requested_new_by_stock[stock_item.id] > stock_item.quantity:
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        f"Insufficient stock for {stock_item.code}. "
+                        f"Available: {stock_item.quantity}."
+                    ),
+                )
+
+        # Deduct new item quantities
+        for line, stock_item, _ in resolved_new:
+            stock_item.quantity -= line.quantity
+
+        # 6. Compute exchange financials (no cash refund!)
+        return_credit_amount = round(
+            sum(row["line_total"] for row in return_rows_to_create), 2
+        )
+        new_items_total = round(
+            sum(line.quantity * line.selling_price for line, _, _ in resolved_new), 2
+        )
+        extra_to_pay = round(max(0.0, new_items_total - return_credit_amount), 2)
+
+        if extra_to_pay == 0.0:
+            payment_method = "cash"
+            card_commission_rate = 0.0
+            card_commission_amount = 0.0
+        elif payload.payment_method == "card":
+            payment_method = "card"
+            card_commission_rate = float(current_shop.card_commission_rate)
+            card_commission_amount = round(
+                extra_to_pay * (card_commission_rate / 100.0), 2
+            )
+        else:
+            payment_method = "cash"
+            card_commission_rate = 0.0
+            card_commission_amount = 0.0
+
+        # 7. Create the new exchange Bill
+        customer_name = payload.customer_name.strip() or original_bill.customer_name
+        if "customer_phone" in payload.model_fields_set:
+            customer_phone = (payload.customer_phone or "").strip() or None
+        else:
+            customer_phone = original_bill.customer_phone
+
+        exchange_bill = Bill(
+            shop_id=current_shop.id,
+            bill_number=next_bill_number(db, current_shop.id),
+            customer_name=customer_name,
+            customer_phone=customer_phone,
+            payment_method=payment_method,
+            card_commission_rate=card_commission_rate,
+            card_commission_amount=card_commission_amount,
+            created_at=datetime.now(timezone.utc).isoformat(),
+            grand_total=extra_to_pay,
+            is_exchange=True,
+            original_bill_id=original_bill.id,
+            original_bill_number=original_bill.bill_number,
+            return_credit_amount=return_credit_amount,
+            new_items_total=new_items_total,
+        )
+        db.add(exchange_bill)
+        db.flush()
+
+        # 8. Insert new BillItem rows & BillReturnItem rows
+        for line, stock_item, worker in resolved_new:
+            exchange_bill.items.append(
+                BillItem(
+                    stock_item_id=stock_item.id,
+                    item_code=normalize_item_code(stock_item.code),
+                    item_name=stock_item.name,
+                    category=stock_item.category,
+                    quantity=line.quantity,
+                    buying_price=stock_item.buying_price,
+                    selling_price=line.selling_price,
+                    worker_id=worker.id,
+                    worker_name=worker.name,
+                )
+            )
+        for row in return_rows_to_create:
+            exchange_bill.returned_items.append(
+                BillReturnItem(
+                    shop_id=current_shop.id,
+                    exchange_bill_id=exchange_bill.id,
+                    original_bill_id=original_bill.id,
+                    original_bill_item_id=row["original_bill_item_id"],
+                    stock_item_id=row["stock_item_id"],
+                    item_code=row["item_code"],
+                    item_name=row["item_name"],
+                    quantity=row["quantity"],
+                    unit_price=row["unit_price"],
+                    buying_price=row["buying_price"],
+                    line_total=row["line_total"],
+                )
+            )
+
+        db.commit()
+        saved_bill = (
+            db.query(Bill)
+            .options(selectinload(Bill.items), selectinload(Bill.returned_items))
+            .filter(
+                Bill.id == exchange_bill.id,
+                Bill.shop_id == current_shop.id,
+            )
+            .first()
+        )
+        return serialize_bill(saved_bill)
+    except HTTPException:
+        db.rollback()
+        raise
+    except Exception:
+        db.rollback()
+        raise
 
 
 def parse_bill_date_bound(value: str, *, is_end: bool) -> datetime:
@@ -987,6 +1462,9 @@ def create_bill(
             card_commission_amount=card_commission_amount,
             created_at=datetime.now(timezone.utc).isoformat(),
             grand_total=total_amount,
+            is_exchange=False,
+            return_credit_amount=0.0,
+            new_items_total=total_amount,
         )
         db.add(bill)
         db.flush()
@@ -1036,6 +1514,24 @@ def update_bill(
         )
         if bill is None:
             raise HTTPException(status_code=404, detail="Bill not found.")
+        if bill.is_exchange:
+            raise HTTPException(
+                status_code=400,
+                detail="Exchange bills cannot be edited.",
+            )
+        has_returns = (
+            db.query(BillReturnItem.id)
+            .filter(
+                BillReturnItem.shop_id == current_shop.id,
+                BillReturnItem.original_bill_id == bill.id,
+            )
+            .first()
+        )
+        if has_returns is not None:
+            raise HTTPException(
+                status_code=400,
+                detail="Cannot edit a bill that already has returned items.",
+            )
         if not payload.items:
             raise HTTPException(status_code=400, detail="A bill must contain at least one item.")
         if any(line.quantity < 1 for line in payload.items):
@@ -1176,6 +1672,7 @@ def update_bill(
         bill.card_commission_rate = card_commission_rate
         bill.card_commission_amount = card_commission_amount
         bill.grand_total = total_amount
+        bill.new_items_total = total_amount
         bill.items.clear()
         for line, stock_item, worker in resolved:
             bill.items.append(
@@ -1195,7 +1692,7 @@ def update_bill(
         db.commit()
         updated_bill = (
             db.query(Bill)
-            .options(selectinload(Bill.items))
+            .options(selectinload(Bill.items), selectinload(Bill.returned_items))
             .filter(
                 Bill.id == bill_id,
                 Bill.shop_id == current_shop.id,
@@ -1382,6 +1879,9 @@ async def restore_database_backup(
                 card_commission_amount=source_bill.card_commission_amount,
                 created_at=source_bill.created_at,
                 grand_total=source_bill.grand_total,
+                is_exchange=False,
+                return_credit_amount=0.0,
+                new_items_total=source_bill.grand_total,
             )
             db.add(bill)
             existing_bill_numbers.add(bill_number)

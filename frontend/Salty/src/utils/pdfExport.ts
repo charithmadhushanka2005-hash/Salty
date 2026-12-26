@@ -575,6 +575,79 @@ export function downloadBillReceiptPdf({
   )].join(', ') || 'Unassigned'
   const createdAt = new Date(bill.createdAt)
 
+  if (bill.is_exchange) {
+    const returnCredit = bill.return_credit_amount ?? 0
+    const newItemsTotal = bill.new_items_total ?? bill.grandTotal
+    const unusedCredit = Math.max(0, returnCredit - newItemsTotal)
+    const afterTableLines = [
+      `New Items Total: ${formatPdfMoney(newItemsTotal)}`,
+      `Return Credit: -${formatPdfMoney(returnCredit)}`,
+      ...(unusedCredit > 0
+        ? [`No Cash Refund — Unused Credit: ${formatPdfMoney(unusedCredit)}`]
+        : []),
+      `Extra Paid: ${formatPdfMoney(bill.grandTotal)}`,
+    ].join('\n')
+
+    generateBrandedPdf({
+      shopName,
+      ownerName,
+      shopPhoneNumber,
+      reportTitle: 'Exchange Receipt',
+      filename: `${bill.billNumber}-Exchange-Receipt`,
+      summaryCards: [
+        { label: 'Bill Number', value: `${bill.billNumber} (EXCHANGE)` },
+        { label: 'Original Bill', value: bill.original_bill_number || '—' },
+        {
+          label: 'Date & Time',
+          value: Number.isFinite(createdAt.getTime()) ? createdAt.toLocaleString('en-LK') : '—',
+        },
+        { label: 'Served By', value: servedBy },
+        { label: 'Extra Paid', value: formatPdfMoney(bill.grandTotal) },
+      ],
+      summaryCardColumns: 2,
+      sections: [
+        {
+          title: 'Returned Items',
+          columns: [
+            { key: 'code', header: 'Code' },
+            { key: 'itemName', header: 'Item Name' },
+            { key: 'quantity', header: 'Qty', align: 'right' },
+            { key: 'unitPrice', header: 'Sold Price (LKR)', align: 'right' },
+            { key: 'credit', header: 'Credit (LKR)', align: 'right' },
+          ],
+          rows: (bill.returned_items ?? []).map((item) => ({
+            code: item.item_code,
+            itemName: item.item_name,
+            quantity: item.quantity,
+            unitPrice: formatPdfMoney(item.unit_price),
+            credit: `-${formatPdfMoney(item.line_total)}`,
+          })),
+          afterTable: `Return Credit Subtotal: -${formatPdfMoney(returnCredit)}`,
+        },
+        {
+          title: 'New Items',
+          columns: [
+            { key: 'code', header: 'Code' },
+            { key: 'itemName', header: 'Item Name' },
+            { key: 'quantity', header: 'Qty', align: 'right' },
+            { key: 'unitPrice', header: 'Unit Price (LKR)', align: 'right' },
+            { key: 'amount', header: 'Amount (LKR)', align: 'right' },
+          ],
+          rows: bill.items.map((item) => ({
+            code: item.code,
+            itemName: item.name,
+            quantity: item.quantity,
+            unitPrice: formatPdfMoney(item.sellingPrice),
+            amount: formatPdfMoney(item.rowTotal),
+          })),
+          afterTable: afterTableLines,
+        },
+      ],
+      closingText: 'Thank you for shopping with us!',
+    })
+    return
+  }
+
   generateBrandedPdf({
     shopName,
     ownerName,

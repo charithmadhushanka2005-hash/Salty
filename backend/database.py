@@ -63,6 +63,36 @@ SAFE_COLUMN_MIGRATIONS: Sequence[Tuple[str, str, str, str]] = (
         "DOUBLE PRECISION DEFAULT 0.0",
         "REAL DEFAULT 0.0",
     ),
+    (
+        "bills",
+        "is_exchange",
+        "BOOLEAN DEFAULT FALSE",
+        "BOOLEAN DEFAULT 0",
+    ),
+    (
+        "bills",
+        "original_bill_id",
+        "INTEGER",
+        "INTEGER",
+    ),
+    (
+        "bills",
+        "original_bill_number",
+        "VARCHAR(40)",
+        "VARCHAR(40)",
+    ),
+    (
+        "bills",
+        "return_credit_amount",
+        "DOUBLE PRECISION DEFAULT 0.0",
+        "REAL DEFAULT 0.0",
+    ),
+    (
+        "bills",
+        "new_items_total",
+        "DOUBLE PRECISION DEFAULT 0.0",
+        "REAL DEFAULT 0.0",
+    ),
 )
 DEFAULT_CATEGORY_MISSING_SQL = """
     SELECT EXISTS (
@@ -585,6 +615,25 @@ def run_safe_column_migrations(
             "card_commission_amount = 0.0 "
             "WHERE card_commission_amount IS NULL",
         ),
+        (
+            "bills",
+            "SELECT EXISTS (SELECT 1 FROM bills WHERE is_exchange IS NULL)",
+            "UPDATE bills SET is_exchange = FALSE WHERE is_exchange IS NULL"
+            if target_engine.dialect.name == "postgresql"
+            else "UPDATE bills SET is_exchange = 0 WHERE is_exchange IS NULL",
+        ),
+        (
+            "bills",
+            "SELECT EXISTS (SELECT 1 FROM bills WHERE return_credit_amount IS NULL)",
+            "UPDATE bills SET return_credit_amount = 0.0 "
+            "WHERE return_credit_amount IS NULL",
+        ),
+        (
+            "bills",
+            "SELECT EXISTS (SELECT 1 FROM bills WHERE new_items_total IS NULL)",
+            "UPDATE bills SET new_items_total = grand_total "
+            "WHERE new_items_total IS NULL",
+        ),
     )
     for table_name, condition, statement in backfills:
         if allowed_tables is not None and table_name not in allowed_tables:
@@ -713,6 +762,16 @@ def run_safe_migrations(target_engine) -> None:
             "bills",
             "ix_bills_shop_id_created_at",
             "shop_id, created_at",
+        ),
+        (
+            "bills",
+            "ix_bills_original_bill_id",
+            "original_bill_id",
+        ),
+        (
+            "bill_return_items",
+            "ix_bill_return_items_shop_id_original_bill_id",
+            "shop_id, original_bill_id",
         ),
     ):
         inspector = inspect(target_engine)

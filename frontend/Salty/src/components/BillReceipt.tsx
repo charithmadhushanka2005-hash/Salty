@@ -67,23 +67,74 @@ export default function BillReceipt({
             <strong>{receiptBrand.toUpperCase()}</strong>
             <span>READY-MADE CLOTHING</span>
           </div>
-          <div className="receipt-title"><h2>CUSTOMER RECEIPT</h2><span>{bill.billNumber}</span></div>
+          <div className="receipt-title">
+            <h2>{bill.is_exchange ? 'EXCHANGE RECEIPT' : 'CUSTOMER RECEIPT'}</h2>
+            <span>{bill.billNumber}</span>
+          </div>
           <div className="receipt-meta">
             <span>Date <strong>{new Date(bill.createdAt).toLocaleString()}</strong></span>
             <span>Customer <strong>{bill.customerName || 'Walk-in customer'}</strong></span>
+            {bill.is_exchange && bill.original_bill_number && (
+              <span>Original Bill <strong>{bill.original_bill_number}</strong></span>
+            )}
           </div>
-          <table className="receipt-table">
-            <thead><tr><th>ITEM</th><th>QTY</th><th>PRICE</th><th>AMOUNT</th></tr></thead>
-            <tbody>{bill.items.map((item, index) => (
-              <tr key={`${item.code}-${index}`}>
-                <td><strong>{item.name}</strong><small>{item.code} · Sold by {item.workerName}</small></td>
-                <td>{item.quantity}</td>
-                <td>{formatMoney(item.sellingPrice)}</td>
-                <td>{formatMoney(item.rowTotal)}</td>
-              </tr>
-            ))}</tbody>
-          </table>
-          <div className="receipt-grand-total"><span>Grand total</span><strong>{formatMoney(bill.grandTotal)}</strong></div>
+          {bill.is_exchange ? (
+            <>
+              <p className="receipt-section-label">Returned Items</p>
+              <table className="receipt-table">
+                <thead><tr><th>ITEM</th><th>QTY</th><th>SOLD PRICE</th><th>CREDIT</th></tr></thead>
+                <tbody>{(bill.returned_items ?? []).map((item, index) => (
+                  <tr key={`${item.item_code}-${index}`}>
+                    <td><strong>{item.item_name}</strong><small>{item.item_code}</small></td>
+                    <td>{item.quantity}</td>
+                    <td>{formatMoney(item.unit_price)}</td>
+                    <td>-{formatMoney(item.line_total)}</td>
+                  </tr>
+                ))}</tbody>
+              </table>
+              <div className="receipt-subtotal">
+                <span>Return Credit</span>
+                <strong>-{formatMoney(bill.return_credit_amount ?? 0)}</strong>
+              </div>
+              <p className="receipt-section-label">New Items</p>
+              <table className="receipt-table">
+                <thead><tr><th>ITEM</th><th>QTY</th><th>PRICE</th><th>AMOUNT</th></tr></thead>
+                <tbody>{bill.items.map((item, index) => (
+                  <tr key={`${item.code}-${index}`}>
+                    <td><strong>{item.name}</strong><small>{item.code} · Sold by {item.workerName}</small></td>
+                    <td>{item.quantity}</td>
+                    <td>{formatMoney(item.sellingPrice)}</td>
+                    <td>{formatMoney(item.rowTotal)}</td>
+                  </tr>
+                ))}</tbody>
+              </table>
+              <div className="receipt-subtotal">
+                <span>New Items Total</span>
+                <strong>{formatMoney(bill.new_items_total ?? bill.grandTotal)}</strong>
+              </div>
+              {(bill.return_credit_amount ?? 0) > (bill.new_items_total ?? bill.grandTotal) && (
+                <p className="receipt-no-refund-note">
+                  No Cash Refund — Unused Credit: {formatMoney((bill.return_credit_amount ?? 0) - (bill.new_items_total ?? bill.grandTotal))}
+                </p>
+              )}
+              <div className="receipt-grand-total"><span>Extra Paid</span><strong>{formatMoney(bill.grandTotal)}</strong></div>
+            </>
+          ) : (
+            <>
+              <table className="receipt-table">
+                <thead><tr><th>ITEM</th><th>QTY</th><th>PRICE</th><th>AMOUNT</th></tr></thead>
+                <tbody>{bill.items.map((item, index) => (
+                  <tr key={`${item.code}-${index}`}>
+                    <td><strong>{item.name}</strong><small>{item.code} · Sold by {item.workerName}</small></td>
+                    <td>{item.quantity}</td>
+                    <td>{formatMoney(item.sellingPrice)}</td>
+                    <td>{formatMoney(item.rowTotal)}</td>
+                  </tr>
+                ))}</tbody>
+              </table>
+              <div className="receipt-grand-total"><span>Grand total</span><strong>{formatMoney(bill.grandTotal)}</strong></div>
+            </>
+          )}
           <p className="receipt-thanks">Thank you for shopping with us!</p>
         </div>
         <div className="receipt-actions">

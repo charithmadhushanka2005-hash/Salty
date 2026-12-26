@@ -40,6 +40,58 @@ export type BillItem = BillLineItem
 
 export type PaymentMethod = 'cash' | 'card'
 
+export interface BillReturnItem {
+  id: number
+  item_code: string
+  item_name: string
+  quantity: number
+  unit_price: number
+  buying_price: number
+  line_total: number
+  original_bill_id?: number | null
+  original_bill_item_id?: number | null
+}
+
+export interface ReturnLookupItem {
+  item_code: string
+  item_name: string
+  sold_qty: number
+  already_returned_qty: number
+  remaining_returnable_qty: number
+  sold_unit_price: number
+}
+
+export interface ReturnLookupResponse {
+  bill_id: number
+  bill_number: string
+  created_at: string
+  days_ago: number
+  grand_total: number
+  payment_method: PaymentMethod
+  customer_phone?: string | null
+  worker_name: string
+  items: ReturnLookupItem[]
+}
+
+export interface ExchangeReturnItemInput {
+  item_code: string
+  quantity: number
+}
+
+export interface ExchangeBillCreate {
+  original_bill_id: number
+  returned_items: ExchangeReturnItemInput[]
+  new_items: Array<{
+    item_code: string
+    quantity: number
+    selling_price: number
+    worker_id: string
+  }>
+  payment_method: PaymentMethod
+  customer_name?: string
+  customer_phone?: string
+}
+
 export interface Bill {
   id: number
   billNumber: string
@@ -51,6 +103,12 @@ export interface Bill {
   cardCommissionAmount: number
   items: BillLineItem[]
   grandTotal: number
+  is_exchange?: boolean
+  original_bill_id?: number | null
+  original_bill_number?: string | null
+  return_credit_amount?: number
+  new_items_total?: number
+  returned_items?: BillReturnItem[]
 }
 
 export type UserRole = 'owner' | 'host'
