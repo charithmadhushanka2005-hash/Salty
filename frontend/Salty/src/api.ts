@@ -12,10 +12,64 @@ import type {
   ShopCategory,
   StockItem,
   Worker,
+  YearlyReportMeta,
+  YearlyReportPayload,
 } from './types'
 import { normalizeItemCode } from './utils/itemCode'
 
 export { normalizeItemCode }
+
+export const SRI_LANKA_TIME_ZONE = 'Asia/Colombo'
+const SRI_LANKA_OFFSET_MS = (5 * 60 + 30) * 60 * 1000
+
+export interface SriLankaDateParts {
+  year: number
+  month: number
+  day: number
+  hour: number
+  dateKey: string
+  monthKey: string
+}
+
+export function getSriLankaDateParts(date: Date = new Date()): SriLankaDateParts {
+  const shifted = new Date(date.getTime() + SRI_LANKA_OFFSET_MS)
+  const year = shifted.getUTCFullYear()
+  const month = shifted.getUTCMonth() + 1
+  const day = shifted.getUTCDate()
+  const hour = shifted.getUTCHours()
+  const mm = String(month).padStart(2, '0')
+  const dd = String(day).padStart(2, '0')
+  return {
+    year,
+    month,
+    day,
+    hour,
+    dateKey: `${year}-${mm}-${dd}`,
+    monthKey: `${year}-${mm}`,
+  }
+}
+
+export function getCurrentSriLankaYear(now: Date = new Date()): number {
+  return getSriLankaDateParts(now).year
+}
+
+export function getSriLankaDateKey(date: Date = new Date()): string {
+  return getSriLankaDateParts(date).dateKey
+}
+
+export function getSriLankaMonthKey(date: Date = new Date()): string {
+  return getSriLankaDateParts(date).monthKey
+}
+
+export function getBillSriLankaYear(createdAt: string): number | null {
+  const parsed = new Date(createdAt)
+  if (!Number.isFinite(parsed.getTime())) return null
+  return getSriLankaDateParts(parsed).year
+}
+
+export function sriLankaMidnight(year: number, month1Based: number, day: number): Date {
+  return new Date(Date.UTC(year, month1Based - 1, day) - SRI_LANKA_OFFSET_MS)
+}
 
 const API_BASE_URL = (
   import.meta.env.VITE_API_URL ||
@@ -517,6 +571,7 @@ export async function removeWorker(id: string): Promise<void> {
 }
 
 export interface BillsQuery {
+  year?: number
   days?: number
   startDate?: string
   endDate?: string
@@ -527,6 +582,7 @@ export interface BillsQuery {
 
 export async function getBills(query: BillsQuery = {}): Promise<Bill[]> {
   const params = new URLSearchParams()
+  if (query.year !== undefined) params.set('year', String(query.year))
   if (query.days !== undefined) params.set('days', String(query.days))
   if (query.startDate) params.set('start_date', query.startDate)
   if (query.endDate) params.set('end_date', query.endDate)
@@ -708,6 +764,26 @@ export async function deleteShopAsHost(shopId: number): Promise<void> {
 
 export async function getHealth(): Promise<HealthStatus> {
   return apiFetch<HealthStatus>('/health')
+}
+
+export async function getYearlyReports(signal?: AbortSignal): Promise<YearlyReportMeta[]> {
+  return apiFetch<YearlyReportMeta[]>('/yearly-reports', { signal })
+}
+
+export async function getYearlyReport(
+  year: number,
+  signal?: AbortSignal,
+): Promise<YearlyReportPayload> {
+  return apiFetch<YearlyReportPayload>(
+    `/yearly-reports/${encodeURIComponent(String(year))}`,
+    { signal },
+  )
+}
+
+export async function deleteYearlyReport(year: number): Promise<void> {
+  await apiFetch<void>(`/yearly-reports/${encodeURIComponent(String(year))}`, {
+    method: 'DELETE',
+  })
 }
 
 export async function restoreDatabaseBackup(file: File): Promise<BackupRestoreSummary> {

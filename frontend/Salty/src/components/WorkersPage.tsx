@@ -17,13 +17,6 @@ interface WorkersPageProps {
   onDeleteWorker: (id: string) => Promise<void>
 }
 
-function localDateKey(date: Date) {
-  const year = date.getFullYear()
-  const month = String(date.getMonth() + 1).padStart(2, '0')
-  const day = String(date.getDate()).padStart(2, '0')
-  return `${year}-${month}-${day}`
-}
-
 function formatMoney(value: number) {
   return new Intl.NumberFormat('en-LK', {
     style: 'currency',
@@ -51,10 +44,11 @@ export default function WorkersPage({
   const [allBills, setAllBills] = useState<Bill[]>([])
   const [loadingSalesHistory, setLoadingSalesHistory] = useState(true)
   const [salesHistoryError, setSalesHistoryError] = useState('')
+  const currentSLYear = useMemo(() => api.getCurrentSriLankaYear(), [])
 
   useEffect(() => {
     const controller = new AbortController()
-    api.getAllBills({ signal: controller.signal })
+    api.getAllBills({ year: currentSLYear, signal: controller.signal })
       .then(setAllBills)
       .catch((error: unknown) => {
         if (!controller.signal.aborted) {
@@ -65,7 +59,7 @@ export default function WorkersPage({
         if (!controller.signal.aborted) setLoadingSalesHistory(false)
       })
     return () => controller.abort()
-  }, [])
+  }, [currentSLYear])
 
   const workerTotals = useMemo(
     () => computeWorkerTotals(allBills, workers, {
@@ -95,8 +89,8 @@ export default function WorkersPage({
         shopName,
         ownerName,
         shopPhoneNumber,
-        reportTitle: 'Workers Directory',
-        filename: `${shopName}-Workers-List-${localDateKey(new Date())}`,
+        reportTitle: `Workers Directory (${currentSLYear})`,
+        filename: `${shopName}-Workers-List-${api.getSriLankaDateKey()}`,
         summaryCards: [
           { label: 'Total Workers', value: String(workers.length) },
           {
@@ -233,7 +227,7 @@ export default function WorkersPage({
       </div>
       {pdfError && <p className="form-error" role="alert">{pdfError}</p>}
       {salesHistoryError && <p className="form-error" role="alert">{salesHistoryError}</p>}
-      {loadingSalesHistory && <p className="status-message" role="status">Loading all-time worker sales...</p>}
+      {loadingSalesHistory && <p className="status-message" role="status">Loading {currentSLYear} worker sales...</p>}
       {savingWorker && <p className="status-message" role="status">Saving worker changes...</p>}
 
       <section className="panel worker-add-panel">
@@ -276,7 +270,7 @@ export default function WorkersPage({
             </div>
             <div>
               <h2>Active workers</h2>
-              <p>All-time sales totals from completed bills</p>
+              <p>{currentSLYear} sales totals from completed bills</p>
             </div>
           </div>
           <span className="period-count">{workers.length} {workers.length === 1 ? 'worker' : 'workers'}</span>

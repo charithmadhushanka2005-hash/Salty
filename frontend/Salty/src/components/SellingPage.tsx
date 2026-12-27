@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import BillReceipt from './BillReceipt'
 import type {
   Bill,
@@ -77,38 +77,65 @@ function formatMoney(value: number) {
   }).format(value)
 }
 
-function localDateKey(date: Date) {
-  const year = date.getFullYear()
-  const month = String(date.getMonth() + 1).padStart(2, '0')
-  const day = String(date.getDate()).padStart(2, '0')
-  return `${year}-${month}-${day}`
+const PRIOR_YEAR_BADGE_STYLE: CSSProperties = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  padding: '2px 8px',
+  borderRadius: '999px',
+  fontSize: '0.72rem',
+  fontWeight: 600,
+  letterSpacing: '0.02em',
+  backgroundColor: 'rgba(217, 119, 6, 0.12)',
+  color: '#b45309',
+  border: '1px solid rgba(217, 119, 6, 0.28)',
+  whiteSpace: 'nowrap',
+}
+
+function getPriorSriLankaBillYear(createdAt: string, currentSLYear: number): number | null {
+  const billYear = api.getBillSriLankaYear(createdAt)
+  return billYear !== null && billYear < currentSLYear ? billYear : null
 }
 
 function formatBillTime(value: string) {
-  return new Date(value).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+  return new Date(value).toLocaleTimeString([], {
+    hour: 'numeric',
+    minute: '2-digit',
+    timeZone: api.SRI_LANKA_TIME_ZONE,
+  })
 }
 
-function createHistoryDays(today: Date, bills: Bill[]): HistoryDay[] {
-  const days: HistoryDay[] = Array.from({ length: 10 }, (_, offset) => {
-    const date = new Date(today.getFullYear(), today.getMonth(), today.getDate() - offset)
-    const shortDate = date.toLocaleDateString('en-LK', { month: 'short', day: 'numeric' })
+function createHistoryDays(todayKey: string, bills: Bill[]): HistoryDay[] {
+  const [year, month, day] = todayKey.split('-').map(Number)
+  const days: HistoryDay[] = Array.from({ length: 11 }, (_, offset) => {
+    const date = api.sriLankaMidnight(year, month, day - offset)
+    const key = api.getSriLankaDateKey(date)
+    const shortDate = date.toLocaleDateString('en-LK', {
+      month: 'short',
+      day: 'numeric',
+      timeZone: api.SRI_LANKA_TIME_ZONE,
+    })
     const label = offset === 0
       ? `Today (${shortDate})`
       : offset === 1
         ? `Yesterday (${shortDate})`
-        : date.toLocaleDateString('en-LK', { weekday: 'short', month: 'short', day: 'numeric' })
-    return { key: localDateKey(date), label, bills: [] }
+        : date.toLocaleDateString('en-LK', {
+          weekday: 'short',
+          month: 'short',
+          day: 'numeric',
+          timeZone: api.SRI_LANKA_TIME_ZONE,
+        })
+    return { key, label, bills: [] }
   })
-  const daysByKey = new Map(days.map((day) => [day.key, day]))
+  const daysByKey = new Map(days.map((entry) => [entry.key, entry]))
 
   for (const bill of bills) {
     const date = new Date(bill.createdAt)
     if (!Number.isFinite(date.getTime())) continue
-    daysByKey.get(localDateKey(date))?.bills.push(bill)
+    daysByKey.get(api.getSriLankaDateKey(date))?.bills.push(bill)
   }
 
-  for (const day of days) {
-    day.bills.sort((first, second) =>
+  for (const entry of days) {
+    entry.bills.sort((first, second) =>
       new Date(second.createdAt).getTime() - new Date(first.createdAt).getTime(),
     )
   }
@@ -143,9 +170,10 @@ export default function SellingPage({
   const [submitError, setSubmitError] = useState('')
   const [reportError, setReportError] = useState('')
   const [savingBill, setSavingBill] = useState(false)
-  const [todayKey, setTodayKey] = useState(() => localDateKey(new Date()))
-  const [selectedDate, setSelectedDate] = useState(() => localDateKey(new Date()))
+  const [todayKey, setTodayKey] = useState(() => api.getSriLankaDateKey())
+  const [selectedDate, setSelectedDate] = useState(() => api.getSriLankaDateKey())
   const previousToday = useRef<string | null>(null)
+  const currentSLYear = Number(todayKey.slice(0, 4)) || api.getCurrentSriLankaYear()
 
   // 10-Day Returns / Exchange state
   const [exchangeOpen, setExchangeOpen] = useState(false)
@@ -190,19 +218,18 @@ export default function SellingPage({
     () => new Map(categories.map((category) => [category.name.toLowerCase(), category.name])),
     [categories],
   )
-  const today = useMemo(() => {
-    const [year, month, day] = todayKey.split('-').map(Number)
-    return new Date(year, month - 1, day)
-  }, [todayKey])
   const historyDays = useMemo(
-    () => createHistoryDays(today, bills),
-    [bills, today],
+    () => createHistoryDays(todayKey, bills),
+    [bills, todayKey],
   )
   const selectedHistoryDay = historyDays.find((day) => day.key === selectedDate) ?? historyDays[0]
   const selectedDayBills = selectedHistoryDay.bills
   const selectedDayGarments = useMemo(
     () => selectedDayBills.reduce(
-      (total, bill) => total + bill.items.reduce((billTotal, item) => billTotal + item.quantity, 0),
+      (total, bill) =>
+        total +
+        bill.items.reduce((billTotal, item) => billTotal + item.quantity, 0) -
+        (bill.returned_items ?? []).reduce((retTotal, ret) => retTotal + ret.quantity, 0),
       0,
     ),
     [selectedDayBills],
@@ -222,7 +249,7 @@ export default function SellingPage({
 
   useEffect(() => {
     const refreshToday = () => {
-      const nextToday = localDateKey(new Date())
+      const nextToday = api.getSriLankaDateKey()
       setTodayKey((current) => current === nextToday ? current : nextToday)
     }
     const interval = window.setInterval(refreshToday, 60_000)
@@ -458,7 +485,7 @@ export default function SellingPage({
   async function handleLookupOriginalBill() {
     const digits = billIdDigits.replace(/\D/g, '')
     if (!digits) {
-      setExchangeLookupError('Enter the numeric bill ID (e.g., 1010).')
+      setExchangeLookupError('Enter the numeric bill ID (e.g., 1005 or 10001).')
       setExchangeLookup(null)
       return
     }
@@ -681,7 +708,7 @@ export default function SellingPage({
   }
 
   function startEditingBill(bill: Bill) {
-    if (bill.is_exchange) return
+    if (bill.is_exchange || getPriorSriLankaBillYear(bill.createdAt, currentSLYear) !== null) return
     setEditingBill(bill)
     setCompletedBill(null)
     setCustomerName(bill.customerName)
@@ -723,14 +750,17 @@ export default function SellingPage({
         .filter((bill) => {
           const createdAt = new Date(bill.createdAt)
           return Number.isFinite(createdAt.getTime()) &&
-            localDateKey(createdAt) === selectedHistoryDay.key &&
+            api.getSriLankaDateKey(createdAt) === selectedHistoryDay.key &&
             createdAt.getTime() <= generatedAt.getTime()
         })
         .sort((first, second) =>
           new Date(first.createdAt).getTime() - new Date(second.createdAt).getTime(),
         )
       const totalItems = snapshot.reduce(
-        (total, bill) => total + bill.items.reduce((billTotal, item) => billTotal + item.quantity, 0),
+        (total, bill) =>
+          total +
+          bill.items.reduce((billTotal, item) => billTotal + item.quantity, 0) -
+          (bill.returned_items ?? []).reduce((retTotal, ret) => retTotal + ret.quantity, 0),
         0,
       )
       const totalRevenue = snapshot.reduce((total, bill) => total + bill.grandTotal, 0)
@@ -1070,7 +1100,7 @@ export default function SellingPage({
                       <input
                         type="text"
                         inputMode="numeric"
-                        placeholder="e.g. 1010"
+                        placeholder="e.g. 1005 or 10001"
                         aria-label="Original bill number digits"
                         value={billIdDigits}
                         onChange={(event) => {
@@ -1110,11 +1140,24 @@ export default function SellingPage({
                       <div className="exchange-original-meta">
                         <strong>{exchangeLookup.bill_number}</strong>
                         <span>
-                          {new Date(exchangeLookup.created_at).toLocaleString('en-LK')}
+                          {new Date(exchangeLookup.created_at).toLocaleString('en-LK', {
+                            timeZone: api.SRI_LANKA_TIME_ZONE,
+                          })}
                         </span>
                         <span className="exchange-eligible-badge">
                           {exchangeLookup.days_ago === 0 ? 'Today' : `${exchangeLookup.days_ago} days ago`} (Eligible)
                         </span>
+                        {(() => {
+                          const lookupPriorYear = getPriorSriLankaBillYear(
+                            exchangeLookup.created_at,
+                            currentSLYear,
+                          )
+                          return lookupPriorYear !== null ? (
+                            <span className="prior-year-return-badge" style={PRIOR_YEAR_BADGE_STYLE}>
+                              {lookupPriorYear} • Return Only
+                            </span>
+                          ) : null
+                        })()}
                       </div>
                       <div className="table-scroll">
                         <table className="data-table exchange-mini-table">
@@ -1616,11 +1659,18 @@ export default function SellingPage({
               </tr>
             </thead>
             <tbody>
-              {selectedDayBills.map((bill) => (
+              {selectedDayBills.map((bill) => {
+                const priorBillYear = getPriorSriLankaBillYear(bill.createdAt, currentSLYear)
+                return (
                 <tr key={bill.billNumber}>
                   <td><span className="history-bill-number">{bill.billNumber}</span></td>
                   <td>
                     <div className="badge-stack">
+                      {priorBillYear !== null && (
+                        <span className="prior-year-return-badge" style={PRIOR_YEAR_BADGE_STYLE}>
+                          {priorBillYear} • Return Only
+                        </span>
+                      )}
                       {bill.is_exchange && (
                         <span className="exchange-badge">
                           EXCHANGE{bill.original_bill_number ? ` · Ref: ${bill.original_bill_number}` : ''}
@@ -1684,7 +1734,8 @@ export default function SellingPage({
                     </div>
                   </td>
                 </tr>
-              ))}
+                )
+              })}
               {selectedDayBills.length === 0 && (
                 <tr>
                   <td className="history-empty" colSpan={7}>No sales recorded for this day.</td>
@@ -1695,19 +1746,26 @@ export default function SellingPage({
         </div>
       </section>
 
-      {receipt && (
-        <BillReceipt
-          bill={receipt}
-          shopName={shopName}
-          ownerName={ownerName}
-          shopPhoneNumber={shopPhoneNumber}
-          title="Bill receipt"
-          description="Review this completed customer bill."
-          onClose={() => {
-            setReceipt(null)
-          }}
-        />
-      )}
+      {receipt && (() => {
+        const receiptPriorYear = getPriorSriLankaBillYear(receipt.createdAt, currentSLYear)
+        return (
+          <BillReceipt
+            bill={receipt}
+            shopName={shopName}
+            ownerName={ownerName}
+            shopPhoneNumber={shopPhoneNumber}
+            title="Bill receipt"
+            description={
+              receiptPriorYear !== null
+                ? `${receiptPriorYear} • Return Only — Archived prior-year bill (eligible for 10-day return/exchange only).`
+                : 'Review this completed customer bill.'
+            }
+            onClose={() => {
+              setReceipt(null)
+            }}
+          />
+        )
+      })()}
 
       {completedBill && (
         <div className="completed-bill-backdrop" role="presentation">
@@ -1729,6 +1787,17 @@ export default function SellingPage({
                     {completedBill.is_exchange && (
                       <span className="exchange-badge">EXCHANGE</span>
                     )}
+                    {(() => {
+                      const completedPriorYear = getPriorSriLankaBillYear(
+                        completedBill.createdAt,
+                        currentSLYear,
+                      )
+                      return completedPriorYear !== null ? (
+                        <span className="prior-year-return-badge" style={PRIOR_YEAR_BADGE_STYLE}>
+                          {completedPriorYear} • Return Only
+                        </span>
+                      ) : null
+                    })()}
                   </div>
                 </div>
               </div>
@@ -1918,7 +1987,8 @@ export default function SellingPage({
                 >
                   Download PDF
                 </button>
-                {!completedBill.is_exchange && (
+                {!completedBill.is_exchange &&
+                  getPriorSriLankaBillYear(completedBill.createdAt, currentSLYear) === null && (
                   <button
                     type="button"
                     className="button completed-action-edit"

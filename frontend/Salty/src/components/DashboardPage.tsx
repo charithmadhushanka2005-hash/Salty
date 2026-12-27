@@ -5,6 +5,7 @@ import type { Bill, ShopCategory, StockItem, Worker } from '../types'
 import {
   billItemCommissions,
   billReturnedCost,
+  computeCategorySharePct,
   computeCategoryTotals as categoryTotalsForBills,
   computeProductTotalsMap as productTotalsForBills,
   computeTotalsForBills,
@@ -38,17 +39,7 @@ interface ChartPoint {
 interface DateRange {
   start: Date
   end: Date
-}
-
-function localDateKey(date: Date) {
-  const year = date.getFullYear()
-  const month = String(date.getMonth() + 1).padStart(2, '0')
-  const day = String(date.getDate()).padStart(2, '0')
-  return `${year}-${month}-${day}`
-}
-
-function localMonthKey(date: Date) {
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`
+  startYear: number
 }
 
 function validDateKey(value: string) {
@@ -93,16 +84,58 @@ function getRange(
 ): DateRange {
   if (perspective === 'daily') {
     const [year, month, day] = selectedDate.split('-').map(Number)
-    const start = new Date(year, month - 1, day)
-    return { start, end: new Date(year, month - 1, day + 1) }
+    return {
+      start: api.sriLankaMidnight(year, month, day),
+      end: api.sriLankaMidnight(year, month, day + 1),
+      startYear: year,
+    }
   }
   if (perspective === 'monthly') {
     const [year, month] = selectedMonth.split('-').map(Number)
-    const start = new Date(year, month - 1, 1)
-    return { start, end: new Date(year, month, 1) }
+    return {
+      start: api.sriLankaMidnight(year, month, 1),
+      end: api.sriLankaMidnight(year, month + 1, 1),
+      startYear: year,
+    }
   }
   const year = Number(selectedYear)
-  return { start: new Date(year, 0, 1), end: new Date(year + 1, 0, 1) }
+  return {
+    start: api.sriLankaMidnight(year, 1, 1),
+    end: api.sriLankaMidnight(year + 1, 1, 1),
+    startYear: year,
+  }
+}
+
+function getPreviousRange(
+  perspective: Perspective,
+  selectedDate: string,
+  selectedMonth: string,
+  selectedYear: string,
+): DateRange {
+  if (perspective === 'daily') {
+    const [year, month, day] = selectedDate.split('-').map(Number)
+    const prevStart = api.sriLankaMidnight(year, month, day - 1)
+    return {
+      start: prevStart,
+      end: api.sriLankaMidnight(year, month, day),
+      startYear: api.getSriLankaDateParts(prevStart).year,
+    }
+  }
+  if (perspective === 'monthly') {
+    const [year, month] = selectedMonth.split('-').map(Number)
+    const prevStart = api.sriLankaMidnight(year, month - 1, 1)
+    return {
+      start: prevStart,
+      end: api.sriLankaMidnight(year, month, 1),
+      startYear: api.getSriLankaDateParts(prevStart).year,
+    }
+  }
+  const year = Number(selectedYear)
+  return {
+    start: api.sriLankaMidnight(year - 1, 1, 1),
+    end: api.sriLankaMidnight(year, 1, 1),
+    startYear: year - 1,
+  }
 }
 
 function billsInRange(bills: Bill[], range: DateRange) {
@@ -114,7 +147,9 @@ function billsInRange(bills: Bill[], range: DateRange) {
 
 function formatBillDateTime(value: string): string {
   const date = new Date(value)
-  return Number.isFinite(date.getTime()) ? date.toLocaleString('en-LK') : '—'
+  return Number.isFinite(date.getTime())
+    ? date.toLocaleString('en-LK', { timeZone: api.SRI_LANKA_TIME_ZONE })
+    : '—'
 }
 
 function formatHour(hour: number) {
@@ -136,7 +171,9 @@ function makeChartPoints(
       profit: 0,
     }))
     for (const bill of bills) {
-      const hour = new Date(bill.createdAt).getHours()
+      const parsed = new Date(bill.createdAt)
+      if (!Number.isFinite(parsed.getTime())) continue
+      const hour = api.getSriLankaDateParts(parsed).hour
       hours[hour].income += bill.grandTotal
       const billCost = bill.items.reduce(
         (sum, item) => sum + item.buyingPrice * item.quantity,
@@ -157,7 +194,10 @@ function makeChartPoints(
       profit: 0,
     }))
     for (const bill of bills) {
-      const day = new Date(bill.createdAt).getDate() - 1
+      const parsed = new Date(bill.createdAt)
+      if (!Number.isFinite(parsed.getTime())) continue
+      const day = api.getSriLankaDateParts(parsed).day - 1
+      if (day < 0 || day >= days.length) continue
       days[day].income += bill.grandTotal
       const billCost = bill.items.reduce(
         (sum, item) => sum + item.buyingPrice * item.quantity,
@@ -176,7 +216,10 @@ function makeChartPoints(
     profit: 0,
   }))
   for (const bill of bills) {
-    const month = new Date(bill.createdAt).getMonth()
+    const parsed = new Date(bill.createdAt)
+    if (!Number.isFinite(parsed.getTime())) continue
+    const month = api.getSriLankaDateParts(parsed).month - 1
+    if (month < 0 || month >= 12) continue
     months[month].income += bill.grandTotal
     const billCost = bill.items.reduce(
       (sum, item) => sum + item.buyingPrice * item.quantity,
@@ -188,7 +231,18 @@ function makeChartPoints(
   return months
 }
 
-function TrendBadge({ current, previous, newLabel = 'New Rising Item' }: { current: number; previous: number; newLabel?: string }) {
+function TrendBadge({
+  current,
+  previous,
+  newLabel = 'New Rising Item',
+  noPriorData = false,
+}: {
+  current: number
+  previous: number
+  newLabel?: string
+  noPriorData?: boolean
+}) {
+  if (noPriorData) return <span className="trend-badge">— No prior-year data</span>
   if (previous <= 0) return <span className="trend-badge trend-new">{newLabel}</span>
   const growth = ((current - previous) / previous) * 100
   return <span className="trend-badge">+{growth.toFixed(1)}%</span>
@@ -267,11 +321,11 @@ export default function DashboardPage({
 }: DashboardPageProps) {
   const [initialDate] = useState(() => new Date())
   const [perspective, setPerspective] = useState<Perspective>('daily')
-  const [selectedDate, setSelectedDate] = useState(() => localDateKey(initialDate))
-  const [selectedMonth, setSelectedMonth] = useState(() => localMonthKey(initialDate))
-  const [selectedYear, setSelectedYear] = useState(() => String(initialDate.getFullYear()))
+  const [selectedDate, setSelectedDate] = useState(() => api.getSriLankaDateKey(initialDate))
+  const [selectedMonth, setSelectedMonth] = useState(() => api.getSriLankaMonthKey(initialDate))
+  const [selectedYear, setSelectedYear] = useState(() => String(api.getCurrentSriLankaYear(initialDate)))
   const [selectedBill, setSelectedBill] = useState<Bill | null>(null)
-  const [dashboardBills, setDashboardBills] = useState<Bill[]>(bills)
+  const [dashboardBills, setDashboardBills] = useState<Bill[]>([])
   const [loadedBillRange, setLoadedBillRange] = useState<{
     key: string
     recentBills: Bill[]
@@ -289,10 +343,11 @@ export default function DashboardPage({
   const [commissionRateError, setCommissionRateError] = useState('')
   const [commissionRateMessage, setCommissionRateMessage] = useState('')
   const backupFileInput = useRef<HTMLInputElement>(null)
-  const today = localDateKey(initialDate)
+  const currentSLYear = api.getCurrentSriLankaYear()
+  const today = api.getSriLankaDateKey(initialDate)
   const activeDate = validDateKey(selectedDate) ? selectedDate : today
-  const activeMonth = validMonthKey(selectedMonth) ? selectedMonth : localMonthKey(initialDate)
-  const activeYear = validYear(selectedYear) ? selectedYear : String(initialDate.getFullYear())
+  const activeMonth = validMonthKey(selectedMonth) ? selectedMonth : api.getSriLankaMonthKey(initialDate)
+  const activeYear = validYear(selectedYear) ? selectedYear : String(api.getCurrentSriLankaYear(initialDate))
 
   useEffect(() => {
     setCommissionRateInput(String(cardCommissionRate))
@@ -302,25 +357,36 @@ export default function DashboardPage({
     () => getRange(perspective, activeDate, activeMonth, activeYear),
     [perspective, activeDate, activeMonth, activeYear],
   )
-  const previousRange = useMemo(() => {
-    if (perspective === 'daily') {
-      const start = new Date(range.start)
-      start.setDate(start.getDate() - 1)
-      return { start, end: range.start }
+  const previousRange = useMemo(
+    () => getPreviousRange(perspective, activeDate, activeMonth, activeYear),
+    [perspective, activeDate, activeMonth, activeYear],
+  )
+  const previousRangeInArchivedPriorYear = previousRange.startYear < currentSLYear
+  const fetchQuery = useMemo(() => {
+    if (perspective === 'yearly') {
+      const targetYear = Number(activeYear)
+      return {
+        key: `year:${targetYear}`,
+        params: { year: targetYear } as const,
+      }
     }
-    if (perspective === 'monthly') {
-      const start = new Date(range.start.getFullYear(), range.start.getMonth() - 1, 1)
-      return { start, end: range.start }
+    const currentYearFloor = api.sriLankaMidnight(currentSLYear, 1, 1)
+    const effectiveStart =
+      range.startYear >= currentSLYear && previousRange.start < currentYearFloor
+        ? currentYearFloor
+        : previousRange.start
+    const startIso = effectiveStart.toISOString()
+    const endIso = range.end.toISOString()
+    return {
+      key: `range:${startIso}|${endIso}`,
+      params: { startDate: startIso, endDate: endIso } as const,
     }
-    const start = new Date(range.start.getFullYear() - 1, 0, 1)
-    return { start, end: range.start }
-  }, [perspective, range])
-  const periodBillQueryKey = `${previousRange.start.toISOString()}|${range.end.toISOString()}`
+  }, [activeYear, currentSLYear, perspective, previousRange.start, range.end, range.startYear])
+  const periodBillQueryKey = fetchQuery.key
   useEffect(() => {
     const controller = new AbortController()
     api.getAllBills({
-      startDate: previousRange.start.toISOString(),
-      endDate: range.end.toISOString(),
+      ...fetchQuery.params,
       signal: controller.signal,
     })
       .then((nextBills) => {
@@ -338,7 +404,7 @@ export default function DashboardPage({
         }
       })
     return () => controller.abort()
-  }, [bills, periodBillQueryKey, previousRange, range])
+  }, [bills, fetchQuery, periodBillQueryKey])
 
   const periodRangeLoaded =
     loadedBillRange?.key === periodBillQueryKey && loadedBillRange.recentBills === bills
@@ -352,9 +418,14 @@ export default function DashboardPage({
     [dashboardBills, periodRangeLoaded, range],
   )
   const previousBills = useMemo(
-    () => periodRangeLoaded ? billsInRange(dashboardBills, previousRange) : [],
-    [dashboardBills, periodRangeLoaded, previousRange],
+    () =>
+      periodRangeLoaded && !previousRangeInArchivedPriorYear
+        ? billsInRange(dashboardBills, previousRange)
+        : [],
+    [dashboardBills, periodRangeLoaded, previousRange, previousRangeInArchivedPriorYear],
   )
+  const noPriorYearComparisonData =
+    previousRangeInArchivedPriorYear && previousBills.length === 0
   const totals = useMemo(() => computeTotalsForBills(periodBills), [periodBills])
   const chartPoints = useMemo(
     () => makeChartPoints(periodBills, perspective, activeMonth, activeYear),
@@ -400,6 +471,7 @@ export default function DashboardPage({
     [periodBills],
   )
   const risingProducts = useMemo(() => {
+    if (noPriorYearComparisonData) return []
     return [...products]
       .map((product) => {
         const previousQuantity =
@@ -413,8 +485,9 @@ export default function DashboardPage({
       .filter((product) => product.increase > 0)
       .sort((a, b) => b.increase - a.increase || b.quantity - a.quantity)
       .slice(0, 5)
-  }, [previousProducts, products])
+  }, [noPriorYearComparisonData, previousProducts, products])
   const risingCategory = useMemo(() => {
+    if (noPriorYearComparisonData) return undefined
     return categories
       .map((category) => {
         const previousQuantity = previousCategories.find((previous) => previous.category === category.category)?.quantity ?? 0
@@ -425,9 +498,9 @@ export default function DashboardPage({
       })
       .filter((category) => category.quantity > category.previousQuantity)
       .sort((a, b) => b.growth - a.growth || b.quantity - a.quantity)[0]
-  }, [categories, previousCategories])
+  }, [categories, noPriorYearComparisonData, previousCategories])
   const dayBills = useMemo(
-    () => [...periodBills].sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+    () => [...periodBills].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()),
     [periodBills],
   )
   const dayBillIncomes = useMemo(
@@ -540,7 +613,7 @@ export default function DashboardPage({
         ownerName,
         shopPhoneNumber,
         reportTitle: `${periodName} Financial Report - ${selectedPeriodLabel}`,
-        filename: `${shopName}-${periodName}-Report-${localDateKey(new Date())}`,
+        filename: `${shopName}-${periodName}-Report-${api.getSriLankaDateKey()}`,
         orientation: 'landscape',
         summaryCards: [
           { label: 'Total Bills', value: String(periodBills.length) },
@@ -638,7 +711,8 @@ export default function DashboardPage({
     setDownloadingPdf(true)
     try {
       const { formatPdfMoney, generateBrandedPdf } = await import('../utils/pdfExport')
-      const fullBills = await api.getAllBills()
+      const activeSLYear = api.getCurrentSriLankaYear()
+      const fullBills = await api.getAllBills({ year: activeSLYear })
       const fullProductBreakdown = [...productTotalsForBills(fullBills, stock, shopCategories).values()]
         .sort((a, b) => b.quantity - a.quantity || b.income - a.income)
       const fullCategoryBreakdown = categoryTotalsForBills(fullBills, stock, shopCategories)
@@ -679,8 +753,8 @@ export default function DashboardPage({
         shopName,
         ownerName,
         shopPhoneNumber,
-        reportTitle: 'Complete Store Records',
-        filename: `${shopName}-Complete-Store-Records-${localDateKey(new Date())}`,
+        reportTitle: `Complete Store Records (${activeSLYear})`,
+        filename: `${shopName}-Complete-Store-Records-${api.getSriLankaDateKey()}`,
         orientation: 'landscape',
         summaryCards: [
           { label: 'Stock Items', value: String(stock.length) },
@@ -1089,7 +1163,14 @@ export default function DashboardPage({
                         </div>
                       </td>
                       <td>{bill.customerName || 'Walk-in customer'}</td>
-                      <td>{bill.items.reduce((quantity, item) => quantity + item.quantity, 0)} pcs</td>
+                      <td>
+                        {(() => {
+                          const netBillPieces =
+                            bill.items.reduce((quantity, item) => quantity + item.quantity, 0) -
+                            (bill.returned_items ?? []).reduce((qty, ret) => qty + ret.quantity, 0)
+                          return `${netBillPieces} pcs`
+                        })()}
+                      </td>
                       <td className="align-right table-money">{formatMoney(dayBillIncomes.get(bill.billNumber) ?? 0)}</td>
                       <td><button type="button" className="button button-view-bill" onClick={() => setSelectedBill(bill)}>View Bill</button></td>
                     </tr>
@@ -1189,7 +1270,7 @@ export default function DashboardPage({
           </div>
           <div className="category-performance-list">
             {categories.map((category, index) => {
-              const share = totals.quantity > 0 ? (category.quantity / totals.quantity) * 100 : 0
+              const share = computeCategorySharePct(category.quantity, totals.quantity)
               const isNegative =
                 category.quantity < 0 || category.income < 0 || category.cost < 0
               return (
@@ -1222,32 +1303,41 @@ export default function DashboardPage({
       <section className="dashboard-section panel trends-panel">
         <div className="dashboard-section-heading">
           <div><p className="eyebrow">PERIOD-OVER-PERIOD</p><h2>New trends</h2><p>Compared with the previous {perspective === 'daily' ? 'day' : perspective === 'monthly' ? 'month' : 'year'}</p></div>
-          <span className="trend-up-indicator">↗ Growth watch</span>
+          <span className="trend-up-indicator">
+            {noPriorYearComparisonData ? '— No prior-year data' : '↗ Growth watch'}
+          </span>
         </div>
         <div className="trends-grid">
           <div className="trend-list-block">
             <h3>Trending up products</h3>
             <p className="trend-block-caption">Items with the largest increase in pieces sold</p>
-            {risingProducts.length > 0 ? (
+            {noPriorYearComparisonData ? (
+              <div className="trend-empty">— No prior-year data</div>
+            ) : risingProducts.length > 0 ? (
               <div className="rising-products-list">
                 {risingProducts.map((product) => (
                   <div className="rising-product-row" key={product.code}>
                     <span className="rising-arrow">↑</span>
                     <div className="rising-product-name"><strong>{product.name}</strong><small>{product.code} · {product.increase} more pieces</small></div>
-                    <TrendBadge current={product.quantity} previous={product.previousQuantity} />
+                    <TrendBadge current={product.quantity} previous={product.previousQuantity} noPriorData={noPriorYearComparisonData} />
                   </div>
                 ))}
               </div>
             ) : <div className="trend-empty">No products are trending up in this period.</div>}
           </div>
           <div className="trending-category-card">
-            <span className="trending-icon">↗</span>
+            <span className="trending-icon">{noPriorYearComparisonData ? '—' : '↗'}</span>
             <p className="eyebrow">FASTEST-GROWING CATEGORY</p>
-            {risingCategory ? (
+            {noPriorYearComparisonData ? (
+              <>
+                <h3>—</h3>
+                <p>No prior-year data</p>
+              </>
+            ) : risingCategory ? (
               <>
                 <h3>{risingCategory.category}</h3>
                 <p>{risingCategory.quantity - risingCategory.previousQuantity} additional pieces sold vs. previous period</p>
-                <TrendBadge current={risingCategory.quantity} previous={risingCategory.previousQuantity} newLabel="New category" />
+                <TrendBadge current={risingCategory.quantity} previous={risingCategory.previousQuantity} newLabel="New category" noPriorData={noPriorYearComparisonData} />
               </>
             ) : (
               <>

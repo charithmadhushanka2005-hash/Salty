@@ -148,3 +148,171 @@ export interface HostOverview {
   total_bills: number
   shops: HostShopSummary[]
 }
+
+export interface YearlyReportMeta {
+  id: number
+  report_year: number
+  generated_at: string
+  bill_number_from?: string | null
+  bill_number_to?: string | null
+  total_archived_bills: number
+  net_profit: number
+  gross_income: number
+}
+
+export interface YearlyReportHeaderMeta {
+  shop_name: string
+  owner_name: string
+  report_year: number
+  date_range: string
+  generated_at: string
+  bill_number_from?: string | null
+  bill_number_to?: string | null
+  total_archived_bills: number
+}
+
+export interface YearlyExecutiveSummary {
+  total_bills: number
+  regular_bills: number
+  exchange_bills: number
+  net_units_sold: number
+  returned_units: number
+  gross_income: number
+  net_cogs: number
+  card_commission: number
+  net_profit: number
+  profit_margin_pct: number
+  avg_bill_value: number
+  unused_exchange_credit: number
+}
+
+export interface YearlyPaymentBreakdown {
+  cash_bills: number
+  cash_total: number
+  card_bills: number
+  card_gross_total: number
+  card_commission_deducted: number
+  card_net_total: number
+  avg_card_commission_rate_pct: number
+  zero_pay_exchange_bills: number
+}
+
+export interface YearlyMonthRow {
+  month: number
+  month_name: string
+  month_short: string
+  bills: number
+  regular_bills: number
+  exchange_bills: number
+  net_units: number
+  returned_units: number
+  gross_income: number
+  net_cogs: number
+  card_commission: number
+  net_profit: number
+  profit_margin_pct: number
+}
+
+export interface YearlyMonthHighlight {
+  month: number
+  month_name: string
+  bills: number
+  gross_income: number
+  net_profit: number
+}
+
+export interface YearlyMonthlyBreakdown {
+  months: YearlyMonthRow[]
+  best_month: YearlyMonthHighlight
+  slowest_month: YearlyMonthHighlight
+}
+
+export interface YearlyDayOfWeekRow {
+  day_index: number
+  day: string
+  bills: number
+  net_units: number
+  gross_income: number
+  net_profit: number
+}
+
+export interface YearlyCategoryRow {
+  category: string
+  net_qty: number
+  revenue: number
+  share_pct: number
+  cogs: number
+  profit: number
+  margin_pct: number
+}
+
+export interface YearlyProductRow {
+  item_code: string
+  item_name: string
+  category: string
+  sold_qty: number
+  returned_qty: number
+  net_qty: number
+  revenue: number
+  cogs: number
+  profit: number
+  margin_pct: number
+}
+
+export interface YearlyWorkerRow {
+  worker_id?: number | null
+  worker_name: string
+  bills_handled: number
+  net_units: number
+  revenue: number
+  cogs: number
+  profit: number
+  share_pct: number
+}
+
+export interface YearlyReturnedProductRow {
+  item_code: string
+  item_name: string
+  category: string
+  returned_qty: number
+  return_credit: number
+}
+
+export interface YearlyReturnsSummary {
+  exchange_count: number
+  returned_units: number
+  return_credit_total: number
+  new_items_total: number
+  extra_paid_total: number
+  unused_credit_total: number
+  top_returned_products: YearlyReturnedProductRow[]
+}
+
+export interface YearlyStockCategoryRow {
+  category: string
+  skus: number
+  units: number
+  inventory_cost: number
+  out_of_stock_count: number
+}
+
+export interface YearlyStockSnapshot {
+  total_skus: number
+  total_units: number
+  total_inventory_cost: number
+  out_of_stock_count: number
+  by_category: YearlyStockCategoryRow[]
+}
+
+export interface YearlyReportPayload {
+  meta: YearlyReportHeaderMeta
+  executive_summary: YearlyExecutiveSummary
+  payment_breakdown: YearlyPaymentBreakdown
+  monthly_breakdown: YearlyMonthlyBreakdown
+  day_of_week_pattern: YearlyDayOfWeekRow[]
+  category_breakdown: YearlyCategoryRow[]
+  product_breakdown: YearlyProductRow[]
+  worker_breakdown: YearlyWorkerRow[]
+  returns_summary: YearlyReturnsSummary
+  stock_snapshot: YearlyStockSnapshot
+}

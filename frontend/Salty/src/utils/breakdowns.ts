@@ -48,6 +48,22 @@ export function isZeroBreakdownRow(quantity: number, income: number, cost: numbe
   return quantity === 0 && Math.abs(income) < 0.005 && Math.abs(cost) < 0.005
 }
 
+export function computeCategorySharePct(
+  categoryNetQuantity: number,
+  totalNetQuantity: number,
+): number {
+  if (
+    !Number.isFinite(categoryNetQuantity) ||
+    !Number.isFinite(totalNetQuantity) ||
+    totalNetQuantity <= 0 ||
+    categoryNetQuantity <= 0
+  ) {
+    return 0
+  }
+  const pct = (categoryNetQuantity / totalNetQuantity) * 100
+  return Number.isFinite(pct) ? Math.min(100, Math.max(0, pct)) : 0
+}
+
 export function billReturnedCost(bill: Bill): number {
   return (bill.returned_items ?? []).reduce(
     (total, item) => total + item.buying_price * item.quantity,
