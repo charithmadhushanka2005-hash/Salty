@@ -86,9 +86,9 @@ const PRIOR_YEAR_BADGE_STYLE: CSSProperties = {
   fontSize: '0.72rem',
   fontWeight: 600,
   letterSpacing: '0.02em',
-  backgroundColor: 'rgba(217, 119, 6, 0.12)',
-  color: '#b45309',
-  border: '1px solid rgba(217, 119, 6, 0.28)',
+  backgroundColor: 'rgba(255, 176, 0, 0.14)',
+  color: '#FFB000',
+  border: '1px solid rgba(255, 176, 0, 0.38)',
   whiteSpace: 'nowrap',
 }
 

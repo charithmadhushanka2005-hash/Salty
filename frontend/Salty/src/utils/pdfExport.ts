@@ -68,9 +68,9 @@ export function drawBrandLogo(
   size: number,
 ): void {
   const fallback = () => {
-    doc.setFillColor(37, 99, 235)
+    doc.setFillColor(255, 176, 0)
     doc.roundedRect(x, y, size, size, size * 0.24, size * 0.24, 'F')
-    doc.setTextColor(255, 255, 255)
+    doc.setTextColor(10, 10, 12)
     doc.setFont('helvetica', 'bold')
     doc.setFontSize(size * 0.8)
     doc.text((shopName.trim().slice(0, 1) || 'S').toUpperCase(), x + size / 2, y + size * 0.69, {
