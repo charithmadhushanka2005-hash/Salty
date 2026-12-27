@@ -244,10 +244,12 @@ function TrendBadge({
   newLabel?: string
   noPriorData?: boolean
 }) {
-  if (noPriorData) return <span className="trend-badge">— No prior-year data</span>
+  if (noPriorData) return <span className="trend-badge trend-neutral">— No prior-year data</span>
   if (previous <= 0) return <span className="trend-badge trend-new">{newLabel}</span>
   const growth = ((current - previous) / previous) * 100
-  return <span className="trend-badge">+{growth.toFixed(1)}%</span>
+  const tone = growth > 0 ? 'trend-positive' : growth < 0 ? 'trend-negative' : 'trend-neutral'
+  const sign = growth > 0 ? '+' : ''
+  return <span className={`trend-badge ${tone}`}>{sign}{growth.toFixed(1)}%</span>
 }
 
 function SalesChart({ points, perspective }: { points: ChartPoint[]; perspective: Perspective }) {
@@ -957,7 +959,7 @@ export default function DashboardPage({
   }
 
   return (
-    <div className="page-content dashboard-page">
+    <div className="page-content dashboard-page dashboard-redesign">
       <div className="page-heading dashboard-heading">
         <div>
           <p className="eyebrow">BUSINESS OVERVIEW</p>
@@ -1065,10 +1067,14 @@ export default function DashboardPage({
             <strong>{formatMoney(totals.income)}</strong>
             <small>Sales revenue for this period</small>
           </article>
-          <article className="panel kpi-card kpi-profit">
+          <article className={`panel kpi-card kpi-profit ${totals.profit < 0 ? 'kpi-loss' : ''}`}>
             <div className="kpi-top"><span>Net profit</span><span className="kpi-icon">◈</span></div>
-            <strong>{formatMoney(totals.profit)}</strong>
-            <small>{profitMargin.toFixed(1)}% net profit margin</small>
+            <strong className={totals.profit < 0 ? 'negative-money' : totals.profit > 0 ? 'positive-money' : ''}>{formatMoney(totals.profit)}</strong>
+            <small>
+              <span className={`profit-margin-pill ${totals.profit < 0 ? 'is-loss' : totals.profit > 0 ? 'is-profit' : 'is-neutral'}`}>
+                {profitMargin.toFixed(1)}% net profit margin
+              </span>
+            </small>
           </article>
           <article className="panel kpi-card kpi-bills">
             <div className="kpi-top"><span>Total bills issued</span><span className="kpi-icon">▤</span></div>
@@ -1208,7 +1214,7 @@ export default function DashboardPage({
                   <td className={worker.quantity < 0 ? 'negative-money' : ''}>{worker.quantity}</td>
                   <td className={worker.income < 0 ? 'negative-money' : 'table-money'}>{formatMoney(worker.income)}</td>
                   <td className={worker.cost < 0 ? 'negative-money' : 'table-money'}>{formatMoney(worker.cost)}</td>
-                  <td className={worker.profit < 0 ? 'negative-money' : 'table-money'}>{formatMoney(worker.profit)}</td>
+                  <td className={worker.profit < 0 ? 'negative-money' : worker.profit > 0 ? 'table-money positive-money' : 'table-money'}>{formatMoney(worker.profit)}</td>
                   <td>
                     <div className="contribution-cell">
                       <div className="contribution-track"><span style={{ width: `${Math.min(100, Math.max(0, worker.share))}%` }} /></div>
@@ -1257,7 +1263,7 @@ export default function DashboardPage({
                     <td className={product.quantity < 0 ? 'negative-money' : ''}>{product.quantity}</td>
                     <td className={product.income < 0 ? 'negative-money' : 'table-money'}>{formatMoney(product.income)}</td>
                     <td className={product.cost < 0 ? 'negative-money' : 'table-money'}>{formatMoney(product.cost)}</td>
-                    <td className={product.profit < 0 ? 'negative-money' : 'table-money'}>{formatMoney(product.profit)}</td>
+                    <td className={product.profit < 0 ? 'negative-money' : product.profit > 0 ? 'table-money positive-money' : 'table-money'}>{formatMoney(product.profit)}</td>
                   </tr>
                 ))}
                 {products.length === 0 && <tr><td className="dashboard-empty" colSpan={5}>No products sold in this period.</td></tr>}
@@ -1291,7 +1297,7 @@ export default function DashboardPage({
                   <div className="category-financials">
                     <span>Income <strong className={category.income < 0 ? 'negative-money' : ''}>{formatMoney(category.income)}</strong></span>
                     <span>Cost <strong className={category.cost < 0 ? 'negative-money' : ''}>{formatMoney(category.cost)}</strong></span>
-                    <span>Net Profit <strong className={category.profit < 0 ? 'negative-money' : ''}>{formatMoney(category.profit)}</strong></span>
+                    <span>Net Profit <strong className={category.profit < 0 ? 'negative-money' : category.profit > 0 ? 'positive-money' : ''}>{formatMoney(category.profit)}</strong></span>
                     <small>{share.toFixed(1)}% share</small>
                   </div>
                 </div>
@@ -1310,7 +1316,7 @@ export default function DashboardPage({
       <section className="dashboard-section panel trends-panel">
         <div className="dashboard-section-heading">
           <div><p className="eyebrow">PERIOD-OVER-PERIOD</p><h2>New trends</h2><p>Compared with the previous {perspective === 'daily' ? 'day' : perspective === 'monthly' ? 'month' : 'year'}</p></div>
-          <span className="trend-up-indicator">
+          <span className={`trend-up-indicator ${noPriorYearComparisonData ? 'is-neutral' : ''}`}>
             {noPriorYearComparisonData ? '— No prior-year data' : '↗ Growth watch'}
           </span>
         </div>

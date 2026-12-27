@@ -6065,3 +6065,495 @@ select:focus {
     padding: 0 20px;
   }
 }
+
+/* =====================================================================
+   Dashboard Redesign (Strictly scoped under .dashboard-redesign)
+   Landscape-tablet vertical stacking, graphite/amber theme, P&L colors
+   ===================================================================== */
+.dashboard-redesign {
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  width: 100%;
+  max-width: 1440px;
+}
+
+.dashboard-redesign .dashboard-heading {
+  margin-bottom: 0;
+  gap: 16px;
+  flex-wrap: wrap;
+  align-items: flex-end;
+}
+
+.dashboard-redesign .dashboard-heading h1 {
+  color: var(--color-text) !important;
+}
+
+.dashboard-redesign .heading-subtitle,
+.dashboard-redesign .eyebrow,
+.dashboard-redesign .dashboard-section-heading > div > p:last-child {
+  color: var(--color-muted) !important;
+}
+
+.dashboard-redesign .dashboard-actions {
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.dashboard-redesign .dashboard-actions .button,
+.dashboard-redesign .period-tab,
+.dashboard-redesign .commission-rate-controls .button,
+.dashboard-redesign .button-view-bill {
+  min-height: 44px;
+  padding: 0 16px;
+  transition: color 130ms ease, background-color 130ms ease, border-color 130ms ease;
+}
+
+.dashboard-redesign .dashboard-actions .button-backup {
+  font-weight: 650;
+  font-size: 12.5px;
+}
+
+.dashboard-redesign .period-panel {
+  width: 100%;
+  margin: 0;
+  padding: 18px 22px;
+  gap: 14px;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  background: var(--color-surface) !important;
+  border: 1px solid var(--color-border) !important;
+  border-radius: 12px !important;
+}
+
+.dashboard-redesign .period-tabs {
+  gap: 10px;
+  padding: 4px;
+  background: var(--color-surface-input) !important;
+  border: 1px solid var(--color-border) !important;
+  border-radius: 10px;
+}
+
+.dashboard-redesign .period-tab {
+  min-width: 96px;
+  border-radius: 8px;
+  color: var(--color-muted) !important;
+  font-weight: 600;
+  font-size: 13px;
+}
+
+.dashboard-redesign .period-tab:hover:not(.active) {
+  color: var(--color-text) !important;
+  background: var(--color-surface-raised) !important;
+}
+
+.dashboard-redesign .period-tab.active {
+  background: var(--color-accent) !important;
+  border-color: var(--color-accent) !important;
+  color: var(--color-accent-text) !important;
+  font-weight: 700;
+  box-shadow: none !important;
+}
+
+.dashboard-redesign .period-control label {
+  gap: 10px;
+  color: var(--color-muted) !important;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.dashboard-redesign .period-control input,
+.dashboard-redesign .commission-rate-controls input {
+  min-height: 44px;
+  padding: 0 14px;
+  border: 1px solid var(--color-border) !important;
+  border-radius: 9px;
+  background: var(--color-surface-input) !important;
+  color: var(--color-text) !important;
+  font-variant-numeric: tabular-nums;
+  transition: border-color 130ms ease;
+}
+
+.dashboard-redesign .period-control input:focus,
+.dashboard-redesign .commission-rate-controls input:focus {
+  outline: none;
+  border-color: var(--color-accent) !important;
+}
+
+.dashboard-redesign .dashboard-context {
+  margin: -6px 0 0;
+  color: var(--color-muted) !important;
+  font-size: 13px;
+}
+
+.dashboard-redesign .dashboard-context strong {
+  color: var(--color-text) !important;
+}
+
+.dashboard-redesign .yearly-archive-stack {
+  margin-bottom: 0;
+}
+
+/* Full-width vertical stacking for EVERY major Dashboard section */
+.dashboard-redesign .dashboard-section {
+  width: 100%;
+  margin: 0;
+}
+
+.dashboard-redesign .dashboard-section.panel {
+  padding: 22px 24px;
+  background: var(--color-surface) !important;
+  border: 1px solid var(--color-border) !important;
+  border-radius: 12px !important;
+  box-shadow: none !important;
+}
+
+.dashboard-redesign .dashboard-two-column {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 22px;
+  width: 100%;
+  margin: 0;
+}
+
+.dashboard-redesign .dashboard-section-heading {
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 18px;
+}
+
+.dashboard-redesign .dashboard-section-heading h2 {
+  color: var(--color-text) !important;
+}
+
+.dashboard-redesign .period-count {
+  color: var(--color-muted) !important;
+  background: var(--color-surface-input) !important;
+  border: 1px solid var(--color-border) !important;
+  font-variant-numeric: tabular-nums;
+}
+
+/* KPI Grid: 4 cols wide desktop, 2 cols landscape tablets (~1024-1279px), 1 col small phones */
+.dashboard-redesign .kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px;
+}
+
+@media (max-width: 1279px) {
+  .dashboard-redesign .kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 560px) {
+  .dashboard-redesign .kpi-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.dashboard-redesign .kpi-card {
+  padding: 20px 22px;
+  background: var(--color-surface) !important;
+  border: 1px solid var(--color-border) !important;
+  border-top-width: 3px !important;
+  border-radius: 12px !important;
+  box-shadow: none !important;
+}
+
+.dashboard-redesign .kpi-card > strong {
+  color: var(--color-text) !important;
+  font-variant-numeric: tabular-nums;
+}
+
+.dashboard-redesign .kpi-card > small {
+  color: var(--color-muted) !important;
+}
+
+.dashboard-redesign .kpi-income {
+  border-top-color: var(--color-accent) !important;
+}
+
+.dashboard-redesign .kpi-income .kpi-icon {
+  color: var(--color-accent) !important;
+  background: var(--color-accent-soft) !important;
+}
+
+.dashboard-redesign .kpi-profit {
+  border-top-color: var(--color-green) !important;
+}
+
+.dashboard-redesign .kpi-profit .kpi-icon {
+  color: var(--color-green) !important;
+  background: rgba(52, 211, 153, 0.14) !important;
+}
+
+.dashboard-redesign .kpi-profit.kpi-loss {
+  border-top-color: var(--color-red) !important;
+}
+
+.dashboard-redesign .kpi-profit.kpi-loss .kpi-icon {
+  color: var(--color-red) !important;
+  background: rgba(248, 113, 113, 0.14) !important;
+}
+
+/* Remove leftover indigo/blue-purple accent on Total bills issued */
+.dashboard-redesign .kpi-bills {
+  border-top-color: var(--color-muted) !important;
+}
+
+.dashboard-redesign .kpi-bills .kpi-icon {
+  color: var(--color-muted) !important;
+  background: rgba(169, 178, 192, 0.14) !important;
+}
+
+.dashboard-redesign .kpi-pieces {
+  border-top-color: var(--color-border-strong) !important;
+}
+
+.dashboard-redesign .kpi-pieces .kpi-icon {
+  color: var(--color-text-soft) !important;
+  background: rgba(229, 234, 240, 0.1) !important;
+}
+
+.dashboard-redesign .profit-margin-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.dashboard-redesign .profit-margin-pill.is-profit {
+  color: var(--color-green);
+  background: rgba(52, 211, 153, 0.14);
+  border: 1px solid rgba(52, 211, 153, 0.34);
+}
+
+.dashboard-redesign .profit-margin-pill.is-loss {
+  color: var(--color-red);
+  background: rgba(248, 113, 113, 0.14);
+  border: 1px solid rgba(248, 113, 113, 0.34);
+}
+
+.dashboard-redesign .profit-margin-pill.is-neutral {
+  color: var(--color-muted);
+  background: rgba(169, 178, 192, 0.12);
+  border: 1px solid var(--color-border);
+}
+
+.dashboard-redesign .positive-money {
+  color: var(--color-green) !important;
+  font-variant-numeric: tabular-nums;
+}
+
+.dashboard-redesign .negative-money {
+  color: var(--color-red) !important;
+  font-variant-numeric: tabular-nums;
+}
+
+.dashboard-redesign .table-money,
+.dashboard-redesign .category-units,
+.dashboard-redesign .category-financials strong,
+.dashboard-redesign .category-financials small,
+.dashboard-redesign .bank-commission-metrics strong {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Bank Commission alignment & comfortable wrapping */
+.dashboard-redesign .bank-commission-content {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 18px 24px;
+}
+
+.dashboard-redesign .bank-commission-metrics {
+  flex: 1 1 420px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(150px, 1fr));
+  gap: 14px;
+}
+
+@media (max-width: 680px) {
+  .dashboard-redesign .bank-commission-metrics {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.dashboard-redesign .bank-commission-metrics article {
+  padding: 16px 18px;
+  border: 1px solid var(--color-border) !important;
+  border-radius: 10px;
+  background: var(--color-surface-input) !important;
+}
+
+.dashboard-redesign .bank-commission-metrics span {
+  color: var(--color-muted) !important;
+}
+
+.dashboard-redesign .bank-commission-metrics strong {
+  color: var(--color-text) !important;
+}
+
+.dashboard-redesign .commission-rate-form {
+  flex: 0 1 340px;
+  min-width: 260px;
+}
+
+.dashboard-redesign .commission-rate-form label {
+  color: var(--color-muted) !important;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.dashboard-redesign .commission-rate-controls {
+  gap: 10px;
+  align-items: center;
+}
+
+.dashboard-redesign .commission-rate-controls .button-primary {
+  background: var(--color-accent) !important;
+  border-color: var(--color-accent) !important;
+  color: var(--color-accent-text) !important;
+  font-weight: 700;
+}
+
+.dashboard-redesign .commission-rate-controls .button-primary:hover:not(:disabled) {
+  background: var(--color-accent-hover) !important;
+  border-color: var(--color-accent-hover) !important;
+}
+
+/* Sales Chart: amber Income, emerald Net Profit, red loss */
+.dashboard-redesign .legend-income {
+  background: var(--color-accent) !important;
+}
+
+.dashboard-redesign .legend-profit {
+  background: var(--color-green) !important;
+}
+
+.dashboard-redesign .chart-income-bar {
+  fill: var(--color-accent) !important;
+}
+
+.dashboard-redesign .chart-profit-bar {
+  fill: var(--color-green) !important;
+}
+
+.dashboard-redesign .chart-loss-bar {
+  fill: var(--color-red) !important;
+}
+
+.dashboard-redesign .chart-gridline {
+  stroke: var(--color-border) !important;
+  opacity: 0.45;
+}
+
+.dashboard-redesign .chart-axis {
+  stroke: var(--color-border-strong) !important;
+}
+
+.dashboard-redesign .chart-label,
+.dashboard-redesign .chart-y-label {
+  fill: var(--color-muted) !important;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Tables inside scroll wrappers with comfortable tablet row height */
+.dashboard-redesign .table-scroll {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.dashboard-redesign .dashboard-table th {
+  color: var(--color-muted) !important;
+  border-color: var(--color-border) !important;
+  background: var(--color-surface-input) !important;
+  padding: 12px 14px;
+}
+
+.dashboard-redesign .dashboard-table td {
+  min-height: 44px;
+  padding: 12px 14px;
+  border-color: var(--color-border) !important;
+  color: var(--color-text-soft) !important;
+  vertical-align: middle;
+}
+
+.dashboard-redesign .dashboard-table tbody tr {
+  height: 48px;
+}
+
+.dashboard-redesign .dashboard-table tbody tr:hover td {
+  background: var(--color-surface-raised) !important;
+}
+
+/* Trends stacked full width with P&L colors */
+.dashboard-redesign .trends-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 18px;
+}
+
+.dashboard-redesign .trend-up-indicator {
+  color: var(--color-green) !important;
+  background: rgba(52, 211, 153, 0.12) !important;
+  border: 1px solid rgba(52, 211, 153, 0.32) !important;
+}
+
+.dashboard-redesign .trend-up-indicator.is-neutral {
+  color: var(--color-muted) !important;
+  background: rgba(169, 178, 192, 0.12) !important;
+  border-color: var(--color-border) !important;
+}
+
+.dashboard-redesign .trend-badge {
+  font-variant-numeric: tabular-nums;
+}
+
+.dashboard-redesign .trend-badge.trend-positive {
+  color: var(--color-green) !important;
+  background: rgba(52, 211, 153, 0.14) !important;
+  border: 1px solid rgba(52, 211, 153, 0.32) !important;
+}
+
+.dashboard-redesign .trend-badge.trend-negative {
+  color: var(--color-red) !important;
+  background: rgba(248, 113, 113, 0.14) !important;
+  border: 1px solid rgba(248, 113, 113, 0.32) !important;
+}
+
+.dashboard-redesign .trend-badge.trend-neutral,
+.dashboard-redesign .trend-empty {
+  color: var(--color-muted) !important;
+  background: var(--color-surface-input) !important;
+  border-color: var(--color-border) !important;
+}
+
+.dashboard-redesign .trending-category-card {
+  background: var(--color-surface-input) !important;
+  border: 1px solid var(--color-border) !important;
+}
+
+.dashboard-redesign .trending-category-card h3 {
+  color: var(--color-text) !important;
+}
+
+.dashboard-redesign .trending-category-card p {
+  color: var(--color-muted) !important;
+}
+
+.dashboard-redesign .category-share-track,
+.dashboard-redesign .contribution-track {
+  background: var(--color-surface-input) !important;
+}
+
+.dashboard-redesign .category-share-track > span,
+.dashboard-redesign .contribution-track > span {
+  background: var(--color-accent) !important;
+}
