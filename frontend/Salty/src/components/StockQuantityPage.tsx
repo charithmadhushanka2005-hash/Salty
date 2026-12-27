@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { Category, ShopCategory, StockItem } from '../types'
 import * as api from '../api'
-import { compareItemCodes, normalizeItemCode } from '../utils/itemCode'
+import { compareItemCodes, getNextItemCode, normalizeItemCode } from '../utils/itemCode'
 
 interface StockQuantityPageProps {
   shopName: string
@@ -19,6 +19,20 @@ function localDateKey(date: Date) {
   const month = String(date.getMonth() + 1).padStart(2, '0')
   const day = String(date.getDate()).padStart(2, '0')
   return `${year}-${month}-${day}`
+}
+
+function formatMoney(value: number) {
+  return new Intl.NumberFormat('en-LK', {
+    style: 'currency',
+    currency: 'LKR',
+    maximumFractionDigits: 2,
+  }).format(value)
+}
+
+function stockLevelInfo(quantity: number): { tone: 'healthy' | 'low' | 'out'; label: string | null } {
+  if (quantity <= 0) return { tone: 'out', label: 'Out' }
+  if (quantity <= 20) return { tone: 'low', label: 'Low' }
+  return { tone: 'healthy', label: null }
 }
 
 export default function StockQuantityPage({
@@ -39,20 +53,37 @@ export default function StockQuantityPage({
   const [filterCategory, setFilterCategory] = useState<string | 'All categories'>(
     'All categories',
   )
-  const [stockInputs, setStockInputs] = useState<Record<string, string>>({})
-  const [stockErrors, setStockErrors] = useState<Record<string, string>>({})
-  const [priceInputs, setPriceInputs] = useState<Record<string, string>>({})
-  const [priceErrors, setPriceErrors] = useState<Record<string, string>>({})
   const [formError, setFormError] = useState('')
+  const [successBanner, setSuccessBanner] = useState('')
   const [previewCode, setPreviewCode] = useState('')
   const [saving, setSaving] = useState(false)
   const [pdfError, setPdfError] = useState('')
+
+  // Add Category modal
   const [categoryModalOpen, setCategoryModalOpen] = useState(false)
   const [categoryName, setCategoryName] = useState('')
   const [categoryPrefix, setCategoryPrefix] = useState('')
   const [categoryError, setCategoryError] = useState('')
   const [categoryMessage, setCategoryMessage] = useState('')
   const [savingCategory, setSavingCategory] = useState(false)
+
+  // Edit Stock modal (Step 1: form -> Step 2: confirm + fresh sudo password)
+  const [editingItem, setEditingItem] = useState<StockItem | null>(null)
+  const [editStep, setEditStep] = useState<'form' | 'confirm'>('form')
+  const [editName, setEditName] = useState('')
+  const [editPrice, setEditPrice] = useState('')
+  const [editAddQty, setEditAddQty] = useState('0')
+  const [editSudoPassword, setEditSudoPassword] = useState('')
+  const [editShowPassword, setEditShowPassword] = useState(false)
+  const [editError, setEditError] = useState('')
+  const [submittingEdit, setSubmittingEdit] = useState(false)
+
+  // Delete Stock confirmation modal (+ fresh sudo password)
+  const [deletingItem, setDeletingItem] = useState<StockItem | null>(null)
+  const [deleteSudoPassword, setDeleteSudoPassword] = useState('')
+  const [deleteShowPassword, setDeleteShowPassword] = useState(false)
+  const [deleteError, setDeleteError] = useState('')
+  const [submittingDelete, setSubmittingDelete] = useState(false)
 
   const availableCategories = useMemo(
     () => [...new Set([
@@ -66,14 +97,90 @@ export default function StockQuantityPage({
     let active = true
     setPreviewCode('')
     if (category) {
+      const catRow = categories.find(
+        (entry) => entry.name.toLowerCase() === category.toLowerCase(),
+      )
+      const fallbackCode = catRow
+        ? getNextItemCode(items.map((it) => it.code), catRow.code_prefix)
+        : ''
+      if (fallbackCode) setPreviewCode(fallbackCode)
+
       api.getNextStockCode(category)
         .then((code) => { if (active) setPreviewCode(code) })
         .catch((error: unknown) => {
-          if (active) setFormError(error instanceof Error ? error.message : 'Could not preview the next item code.')
+          if (active && !fallbackCode) {
+            setFormError(error instanceof Error ? error.message : 'Could not preview the next item code.')
+          }
         })
     }
     return () => { active = false }
-  }, [category, items])
+  }, [category, categories, items])
+
+  const closeEditModal = useCallback(() => {
+    if (submittingEdit) return
+    setEditingItem(null)
+    setEditStep('form')
+    setEditName('')
+    setEditPrice('')
+    setEditAddQty('0')
+    setEditSudoPassword('')
+    setEditShowPassword(false)
+    setEditError('')
+  }, [submittingEdit])
+
+  const closeDeleteModal = useCallback(() => {
+    if (submittingDelete) return
+    setDeletingItem(null)
+    setDeleteSudoPassword('')
+    setDeleteShowPassword(false)
+    setDeleteError('')
+  }, [submittingDelete])
+
+  const hasAnyModalOpen = Boolean(categoryModalOpen || editingItem || deletingItem)
+
+  useEffect(() => {
+    if (!hasAnyModalOpen) return
+
+    const bodyOverflow = document.body.style.overflow
+    const documentOverflow = document.documentElement.style.overflow
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      if (editingItem) {
+        if (submittingEdit) return
+        if (editStep === 'confirm') {
+          setEditStep('form')
+          setEditSudoPassword('')
+          setEditError('')
+        } else {
+          closeEditModal()
+        }
+      } else if (deletingItem) {
+        closeDeleteModal()
+      } else if (categoryModalOpen && !savingCategory) {
+        setCategoryModalOpen(false)
+      }
+    }
+
+    document.body.style.overflow = 'hidden'
+    document.documentElement.style.overflow = 'hidden'
+    window.addEventListener('keydown', handleEscape)
+    return () => {
+      document.body.style.overflow = bodyOverflow
+      document.documentElement.style.overflow = documentOverflow
+      window.removeEventListener('keydown', handleEscape)
+    }
+  }, [
+    hasAnyModalOpen,
+    editingItem,
+    editStep,
+    submittingEdit,
+    deletingItem,
+    categoryModalOpen,
+    savingCategory,
+    closeEditModal,
+    closeDeleteModal,
+  ])
 
   function openCategoryModal() {
     setCategoryName('')
@@ -81,6 +188,26 @@ export default function StockQuantityPage({
     setCategoryError('')
     setCategoryModalOpen(true)
     setCategoryMessage('')
+  }
+
+  function openEditModal(item: StockItem) {
+    setEditingItem(item)
+    setEditStep('form')
+    setEditName(item.name)
+    setEditPrice(String(item.buyingPrice))
+    setEditAddQty('0')
+    setEditSudoPassword('')
+    setEditShowPassword(false)
+    setEditError('')
+    setSuccessBanner('')
+  }
+
+  function openDeleteModal(item: StockItem) {
+    setDeletingItem(item)
+    setDeleteSudoPassword('')
+    setDeleteShowPassword(false)
+    setDeleteError('')
+    setSuccessBanner('')
   }
 
   async function saveCategory(event: React.FormEvent<HTMLFormElement>) {
@@ -156,8 +283,9 @@ export default function StockQuantityPage({
     }
 
     setSaving(true)
+    setSuccessBanner('')
     try {
-      await api.createStockItem({
+      const created = await api.createStockItem({
         category,
         name: name.trim(),
         buying_price: cost,
@@ -169,6 +297,7 @@ export default function StockQuantityPage({
       setBuyingPrice('')
       setCategory('')
       setFormError('')
+      setSuccessBanner(`Added ${created.name} (${created.code}) with ${created.quantity} units.`)
     } catch (error) {
       setFormError(error instanceof Error ? error.message : 'Could not add the stock item.')
     } finally {
@@ -176,69 +305,109 @@ export default function StockQuantityPage({
     }
   }
 
-  async function addStock(item: StockItem) {
-    const amount = Number(stockInputs[item.id])
-    if (!Number.isInteger(amount) || amount <= 0) {
-      setStockErrors((current) => ({ ...current, [item.id]: 'Enter a whole quantity above 0.' }))
+  function handleEditDone(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!editingItem) return
+    const trimmedName = editName.trim()
+    const parsedPrice = Number(editPrice)
+    const parsedAddQty = editAddQty.trim() === '' ? 0 : Number(editAddQty)
+
+    if (!trimmedName) {
+      setEditError('Item name cannot be empty.')
       return
     }
-    setSaving(true)
-    try {
-      await api.restockItem(item.id, amount)
-      await onRefresh()
-      setStockInputs((current) => ({ ...current, [item.id]: '' }))
-      setStockErrors((current) => ({ ...current, [item.id]: '' }))
-    } catch (error) {
-      setStockErrors((current) => ({
-        ...current,
-        [item.id]: error instanceof Error ? error.message : 'Could not restock this item.',
-      }))
-    } finally {
-      setSaving(false)
+    if (!Number.isFinite(parsedPrice) || parsedPrice <= 0) {
+      setEditError('Enter a buying price above 0.')
+      return
     }
-  }
-
-  async function updateBuyingPrice(item: StockItem) {
-    const value = Number(priceInputs[item.id])
-    if (!Number.isFinite(value) || value <= 0) {
-      setPriceErrors((current) => ({ ...current, [item.id]: 'Enter a buying price above 0.' }))
-      setPriceInputs((current) => ({ ...current, [item.id]: String(item.buyingPrice) }))
+    if (!Number.isInteger(parsedAddQty) || parsedAddQty < 0) {
+      setEditError('Additional stock must be a whole number of 0 or more.')
       return
     }
 
-    setSaving(true)
+    setEditError('')
+    setEditSudoPassword('')
+    setEditShowPassword(false)
+    setEditStep('confirm')
+  }
+
+  async function handleConfirmEdit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!editingItem) return
+    if (!editSudoPassword.trim()) {
+      setEditError('Enter your Owner Sudo Password to save changes.')
+      return
+    }
+
+    const trimmedName = editName.trim()
+    const parsedPrice = Number(editPrice)
+    const parsedAddQty = editAddQty.trim() === '' ? 0 : Number(editAddQty)
+
+    setSubmittingEdit(true)
+    setEditError('')
     try {
-      await api.updateStockItem(item.id, { buying_price: value })
+      const { owner_token } = await api.verifyOwnerSudo(editSudoPassword)
+      const updated = await api.updateStockItem(
+        editingItem.id,
+        {
+          name: trimmedName,
+          buying_price: parsedPrice,
+          add_quantity: parsedAddQty,
+        },
+        owner_token,
+      )
       await onRefresh()
-      setPriceInputs((current) => ({ ...current, [item.id]: String(value) }))
-      setPriceErrors((current) => ({ ...current, [item.id]: '' }))
+      setSuccessBanner(
+        `Updated ${updated.name} (${updated.code}) — Buying price: ${formatMoney(updated.buyingPrice)}, Stock: ${updated.quantity} units.`,
+      )
+      setEditingItem(null)
+      setEditStep('form')
+      setEditSudoPassword('')
+      setEditShowPassword(false)
+      setEditError('')
     } catch (error) {
-      setPriceErrors((current) => ({
-        ...current,
-        [item.id]: error instanceof Error ? error.message : 'Could not update the buying price.',
-      }))
+      setEditError(error instanceof Error ? error.message : 'Could not update this stock item.')
     } finally {
-      setSaving(false)
+      setSubmittingEdit(false)
     }
   }
 
-  async function deleteItem(item: StockItem) {
-    if (window.confirm(`Delete ${item.name} (${item.code}) from stock?`)) {
-      setSaving(true)
-      try {
-        await api.deleteStockItem(item.id)
-        await onRefresh()
-      } catch (error) {
-        setFormError(error instanceof Error ? error.message : 'Could not delete the stock item.')
-      } finally {
-        setSaving(false)
-      }
+  async function handleConfirmDelete(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!deletingItem) return
+    if (!deleteSudoPassword.trim()) {
+      setDeleteError('Enter your Owner Sudo Password to delete this item.')
+      return
+    }
+
+    setSubmittingDelete(true)
+    setDeleteError('')
+    try {
+      const { owner_token } = await api.verifyOwnerSudo(deleteSudoPassword)
+      await api.deleteStockItem(deletingItem.id, owner_token)
+      const removedLabel = `${deletingItem.name} (${deletingItem.code})`
+      await onRefresh()
+      setSuccessBanner(`Deleted ${removedLabel} from Stock Quantity. Past completed bills remain intact.`)
+      setDeletingItem(null)
+      setDeleteSudoPassword('')
+      setDeleteShowPassword(false)
+      setDeleteError('')
+    } catch (error) {
+      setDeleteError(error instanceof Error ? error.message : 'Could not delete this stock item.')
+    } finally {
+      setSubmittingDelete(false)
     }
   }
+
+  const parsedEditAddQty = editAddQty.trim() === '' ? 0 : Number(editAddQty)
+  const validEditAddQty = Number.isInteger(parsedEditAddQty) && parsedEditAddQty >= 0 ? parsedEditAddQty : 0
+  const editPreviewTotal = editingItem ? editingItem.quantity + validEditAddQty : 0
+  const editPriceValue = Number(editPrice)
+  const editLevel = editingItem ? stockLevelInfo(editingItem.quantity) : null
 
   return (
-    <div className="page-content">
-      <div className="page-heading">
+    <div className="page-content stock-redesign">
+      <div className="page-heading stock-redesign-heading">
         <div>
           <p className="eyebrow">INVENTORY</p>
           <h1>Stock quantity</h1>
@@ -253,23 +422,36 @@ export default function StockQuantityPage({
         </button>
       </div>
       {pdfError && <p className="form-error" role="alert">{pdfError}</p>}
+      {successBanner && (
+        <div className="stock-success-banner" role="status">
+          <span>{successBanner}</span>
+          <button
+            type="button"
+            className="stock-banner-dismiss"
+            aria-label="Dismiss message"
+            onClick={() => setSuccessBanner('')}
+          >
+            ×
+          </button>
+        </div>
+      )}
 
-      <section className="panel add-item-panel">
+      <section className="panel add-item-panel stock-add-panel">
         <div className="section-title">
-          <div className="section-icon icon-purple">+</div>
+          <div className="section-icon stock-accent-icon">+</div>
           <div>
             <h2>Add a new item</h2>
-            <p>Choose a category first to generate its item code.</p>
+            <p>Choose a category first to generate its item code (no sudo password required).</p>
           </div>
           <button
             type="button"
-            className="button button-category-add"
+            className="button stock-category-add-btn"
             onClick={openCategoryModal}
           >
             + Add Category
           </button>
         </div>
-        <form className="add-item-form" onSubmit={addItem}>
+        <form className="add-item-form stock-add-form" onSubmit={addItem}>
           <label>
             Category
             <select
@@ -316,11 +498,11 @@ export default function StockQuantityPage({
               required
             />
           </label>
-          <div className="code-preview">
+          <div className="code-preview stock-code-preview">
             <span>ITEM CODE PREVIEW</span>
             <strong>{category ? (previewCode || 'Loading code...') : 'Select category'}</strong>
           </div>
-          <button className="button button-primary add-item-submit" type="submit" disabled={saving}>
+          <button className="button button-primary add-item-submit stock-add-submit" type="submit" disabled={saving}>
             {saving ? 'Saving...' : 'Add item'}
           </button>
         </form>
@@ -329,10 +511,10 @@ export default function StockQuantityPage({
         {categoryMessage && <p className="category-success" role="status">{categoryMessage}</p>}
       </section>
 
-      <section className="panel stock-panel">
+      <section className="panel stock-panel stock-list-panel">
         <div className="stock-toolbar">
           <div className="section-title">
-            <div className="section-icon icon-green">
+            <div className="section-icon stock-green-icon">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7.5 12 3l8 4.5v9L12 21l-8-4.5zM4 7.5l8 4.6 8-4.6M12 12v9" /></svg>
             </div>
             <div>
@@ -340,12 +522,12 @@ export default function StockQuantityPage({
               <p>{filteredItems.length} {filteredItems.length === 1 ? 'item' : 'items'} in your inventory</p>
             </div>
           </div>
-          <div className="table-filters">
-            <label className="search-field">
+          <div className="table-filters stock-filters">
+            <label className="search-field stock-search-field">
               <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.8" /><path d="m16 16 4.5 4.5" /></svg>
               <input
                 aria-label="Search by item code or name"
-                placeholder="Search items..."
+                placeholder="Search code or name..."
                 value={search}
                 onChange={(event) => setSearch(event.target.value)}
                 autoCapitalize="none"
@@ -355,7 +537,7 @@ export default function StockQuantityPage({
             </label>
             <select
               aria-label="Filter by category"
-              className="category-filter"
+              className="category-filter stock-category-filter"
               value={filterCategory}
               onChange={(event) => setFilterCategory(event.target.value)}
             >
@@ -364,98 +546,82 @@ export default function StockQuantityPage({
             </select>
           </div>
         </div>
+
         <div className="table-scroll">
-          <table className="data-table stock-table">
+          <table className="data-table stock-table stock-data-table">
             <thead>
               <tr>
                 <th>ITEM CODE</th>
                 <th>CATEGORY</th>
                 <th>ITEM NAME</th>
-                <th>BUYING PRICE</th>
+                <th className="align-right">BUYING PRICE</th>
                 <th>AVAILABLE STOCK</th>
-                <th>ADD STOCK</th>
-                <th aria-label="Actions" />
+                <th className="align-right">ACTIONS</th>
               </tr>
             </thead>
             <tbody>
-              {filteredItems.map((item) => (
-                <tr key={item.id}>
-                  <td><span className="item-code">{item.code}</span></td>
-                  <td><span className="category-badge">{item.category}</span></td>
-                  <td className="item-name-cell">{item.name}</td>
-                  <td>
-                    <label className="buying-price-input">
-                      <span>Rs</span>
-                      <input
-                        type="number"
-                        min="0.01"
-                        step="0.01"
-                        aria-label={`Buying price for ${item.name}`}
-                        value={priceInputs[item.id] ?? String(item.buyingPrice)}
-                        onChange={(event) => setPriceInputs((current) => ({ ...current, [item.id]: event.target.value }))}
-                        onBlur={() => updateBuyingPrice(item)}
-                      />
-                    </label>
-                    {(priceErrors[item.id] || item.buyingPriceMissing) && (
-                      <small className="field-error">
-                        {priceErrors[item.id] || 'Cost required before selling'}
-                      </small>
-                    )}
-                  </td>
-                  <td>
-                    <span className={`stock-count ${item.quantity === 0 ? 'stock-zero' : item.quantity <= 3 ? 'stock-low' : ''}`}>
-                      <span className="stock-dot" />{item.quantity} units
-                    </span>
-                  </td>
-                  <td>
-                    <div className="quick-stock">
-                      <input
-                        type="number"
-                        min="1"
-                        step="1"
-                        aria-label={`Quantity to add for ${item.name}`}
-                        placeholder="Qty"
-                        value={stockInputs[item.id] ?? ''}
-                        onChange={(event) => {
-                          setStockInputs((current) => ({ ...current, [item.id]: event.target.value }))
-                          setStockErrors((current) => ({ ...current, [item.id]: '' }))
-                        }}
-                        onKeyDown={(event) => {
-                          if (event.key === 'Enter') {
-                            event.preventDefault()
-                            addStock(item)
-                          }
-                        }}
-                      />
-                      <button type="button" className="button button-add-stock" onClick={() => addStock(item)} disabled={saving}>+ Add</button>
-                      {stockErrors[item.id] && <small className="field-error stock-input-error">{stockErrors[item.id]}</small>}
-                    </div>
-                  </td>
-                  <td>
-                    <button
-                      type="button"
-                      className="icon-button delete-button"
-                      aria-label={`Delete ${item.name}`}
-                      disabled={saving}
-                      onClick={() => deleteItem(item)}
-                    >
-                      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3m3 0-.8 13H6.8L6 7m4 4v5m4-5v5" /></svg>
-                    </button>
-                  </td>
-                </tr>
-              ))}
+              {filteredItems.map((item) => {
+                const level = stockLevelInfo(item.quantity)
+                return (
+                  <tr key={item.id}>
+                    <td><span className="item-code">{item.code}</span></td>
+                    <td><span className="category-badge stock-cat-badge">{item.category}</span></td>
+                    <td>
+                      <span className="item-name-cell">{item.name}</span>
+                      {item.buyingPriceMissing && (
+                        <small className="field-error stock-inline-warn">Cost required before selling</small>
+                      )}
+                    </td>
+                    <td className="align-right table-money">{formatMoney(item.buyingPrice)}</td>
+                    <td>
+                      <span className={`stock-qty-badge is-${level.tone}`}>
+                        <span className="stock-qty-dot" />
+                        {item.quantity} units
+                        {level.label && <span className="stock-qty-tag">{level.label}</span>}
+                      </span>
+                    </td>
+                    <td className="align-right">
+                      <div className="stock-row-actions">
+                        <button
+                          type="button"
+                          className="stock-action-btn is-edit"
+                          aria-label={`Edit ${item.name} (${item.code})`}
+                          disabled={saving}
+                          onClick={() => openEditModal(item)}
+                        >
+                          Edit
+                        </button>
+                        <button
+                          type="button"
+                          className="stock-action-btn is-delete"
+                          aria-label={`Delete ${item.name} (${item.code})`}
+                          disabled={saving}
+                          onClick={() => openDeleteModal(item)}
+                        >
+                          Delete
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                )
+              })}
               {filteredItems.length === 0 && (
-                <tr><td className="empty-table" colSpan={7}>No stock items match your search.</td></tr>
+                <tr><td className="empty-table" colSpan={6}>No stock items match your search.</td></tr>
               )}
             </tbody>
           </table>
         </div>
-        <div className="stock-footnote"><span className="legend-low" /> Low stock: 3 units or fewer <span className="legend-out" /> Out of stock</div>
+        <div className="stock-legend-bar">
+          <span><i className="stock-legend-dot is-healthy" /> Healthy: 21+ units</span>
+          <span><i className="stock-legend-dot is-low" /> Low: 1–20 units</span>
+          <span><i className="stock-legend-dot is-out" /> Out: 0 units</span>
+        </div>
       </section>
 
+      {/* Add Category Modal */}
       {categoryModalOpen && (
         <div
-          className="modal-backdrop category-modal-backdrop"
+          className="stock-modal-backdrop"
           role="presentation"
           onMouseDown={(event) => {
             if (!savingCategory && event.target === event.currentTarget) {
@@ -464,30 +630,30 @@ export default function StockQuantityPage({
           }}
         >
           <section
-            className="panel category-modal"
+            className="stock-modal stock-modal-sm"
             role="dialog"
             aria-modal="true"
             aria-labelledby="add-category-title"
           >
-            <div className="category-modal-heading">
+            <header className="stock-modal-header">
               <div>
                 <p className="eyebrow">SHOP CATEGORY</p>
                 <h2 id="add-category-title">Add a custom category</h2>
-                <p>Choose a name and a unique 2-letter code initial for this shop.</p>
+                <p className="stock-modal-subtitle">Choose a name and a unique 2-letter code initial for this shop.</p>
               </div>
               <button
                 type="button"
-                className="icon-button"
+                className="stock-modal-close"
                 aria-label="Close category dialog"
                 onClick={() => setCategoryModalOpen(false)}
                 disabled={savingCategory}
               >
                 ×
               </button>
-            </div>
-            <form className="category-modal-form" onSubmit={saveCategory}>
-              <label>
-                Category Name
+            </header>
+            <form className="stock-modal-body" onSubmit={saveCategory}>
+              <label className="stock-modal-field">
+                <span>Category Name</span>
                 <input
                   value={categoryName}
                   onChange={(event) => setCategoryName(event.target.value)}
@@ -496,8 +662,8 @@ export default function StockQuantityPage({
                   required
                 />
               </label>
-              <label>
-                Code Initial (2 letters only)
+              <label className="stock-modal-field">
+                <span>Code Initial (2 letters only)</span>
                 <input
                   value={categoryPrefix}
                   onChange={(event) => setCategoryPrefix(
@@ -510,20 +676,19 @@ export default function StockQuantityPage({
                   autoCorrect="off"
                   spellCheck={false}
                   required
-                  aria-describedby="category-prefix-help"
                 />
-                <small id="category-prefix-help">Use two English letters, such as ja.</small>
+                <small className="stock-modal-hint">Use two English letters, such as ja.</small>
               </label>
-              <div className="category-code-preview" aria-live="polite">
+              <div className="stock-preview-box" aria-live="polite">
                 {categoryName.trim() && /^[a-z]{2}$/.test(categoryPrefix)
                   ? `First item code preview: ${categoryPrefix}001`
                   : 'Enter a category name and 2-letter initial to preview its first item code.'}
               </div>
-              {categoryError && <p className="form-error" role="alert">{categoryError}</p>}
-              <div className="category-modal-actions">
+              {categoryError && <p className="stock-modal-error" role="alert">{categoryError}</p>}
+              <div className="stock-modal-footer">
                 <button
                   type="button"
-                  className="button button-secondary"
+                  className="stock-modal-cancel-btn"
                   onClick={() => setCategoryModalOpen(false)}
                   disabled={savingCategory}
                 >
@@ -531,10 +696,292 @@ export default function StockQuantityPage({
                 </button>
                 <button
                   type="submit"
-                  className="button button-primary"
+                  className="stock-modal-primary-btn"
                   disabled={savingCategory}
                 >
                   {savingCategory ? 'Saving...' : 'Save category'}
+                </button>
+              </div>
+            </form>
+          </section>
+        </div>
+      )}
+
+      {/* Edit Stock Item Modal (Form -> Confirm + Fresh Owner Sudo Password) */}
+      {editingItem && (
+        <div
+          className="stock-modal-backdrop"
+          role="presentation"
+          onMouseDown={(event) => {
+            if (!submittingEdit && event.target === event.currentTarget) closeEditModal()
+          }}
+        >
+          <section
+            className="stock-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="stock-edit-modal-title"
+          >
+            <header className="stock-modal-header">
+              <div>
+                <div className="stock-modal-title-row">
+                  <h2 id="stock-edit-modal-title">
+                    {editStep === 'form' ? 'Edit Stock Item' : 'Confirm Stock Update'}
+                  </h2>
+                  <span className="stock-modal-code-badge">{editingItem.code}</span>
+                </div>
+                <p className="stock-modal-subtitle">
+                  {editStep === 'form'
+                    ? 'Update item details, buying price, or add newly arrived stock.'
+                    : 'Review your changes and enter your Owner Sudo Password to save.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                className="stock-modal-close"
+                aria-label="Close edit dialog"
+                disabled={submittingEdit}
+                onClick={closeEditModal}
+              >
+                ×
+              </button>
+            </header>
+
+            {editStep === 'form' ? (
+              <form className="stock-modal-body" onSubmit={handleEditDone}>
+                <label className="stock-modal-field">
+                  <span>Item Name</span>
+                  <input
+                    value={editName}
+                    onChange={(event) => {
+                      setEditName(event.target.value)
+                      setEditError('')
+                    }}
+                    placeholder="Item name"
+                    required
+                  />
+                </label>
+
+                <label className="stock-modal-field">
+                  <span>Buying Price (LKR)</span>
+                  <input
+                    type="number"
+                    min="0.01"
+                    step="0.01"
+                    value={editPrice}
+                    onChange={(event) => {
+                      setEditPrice(event.target.value)
+                      setEditError('')
+                    }}
+                    required
+                  />
+                </label>
+
+                <div className="stock-modal-current-row">
+                  <span>Current Stock Quantity</span>
+                  <span className={`stock-qty-badge is-${editLevel?.tone ?? 'healthy'}`}>
+                    <span className="stock-qty-dot" />
+                    {editingItem.quantity} units
+                    {editLevel?.label && <span className="stock-qty-tag">{editLevel.label}</span>}
+                  </span>
+                </div>
+
+                <label className="stock-modal-field">
+                  <span>Add New Arrived Stock (+)</span>
+                  <input
+                    type="number"
+                    min="0"
+                    step="1"
+                    value={editAddQty}
+                    onChange={(event) => {
+                      setEditAddQty(event.target.value)
+                      setEditError('')
+                    }}
+                  />
+                </label>
+
+                <div className="stock-preview-box">
+                  New total: <strong>{editingItem.quantity}</strong> + <strong>{validEditAddQty}</strong> = <strong>{editPreviewTotal} units</strong>
+                </div>
+
+                {editError && <p className="stock-modal-error" role="alert">{editError}</p>}
+
+                <div className="stock-modal-footer">
+                  <button type="button" className="stock-modal-cancel-btn" onClick={closeEditModal}>
+                    Cancel
+                  </button>
+                  <button type="submit" className="stock-modal-primary-btn">
+                    Done
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <form className="stock-modal-body" onSubmit={handleConfirmEdit}>
+                <div className="stock-confirm-summary">
+                  <div className="stock-confirm-row">
+                    <span>Item</span>
+                    <strong>{editName.trim()} ({editingItem.code})</strong>
+                  </div>
+                  <div className="stock-confirm-row">
+                    <span>Buying Price</span>
+                    <strong>
+                      {formatMoney(editingItem.buyingPrice)} → {formatMoney(Number.isFinite(editPriceValue) ? editPriceValue : 0)}
+                    </strong>
+                  </div>
+                  <div className="stock-confirm-row">
+                    <span>Stock Quantity</span>
+                    <strong>
+                      {editingItem.quantity} + {validEditAddQty} → {editPreviewTotal} units
+                    </strong>
+                  </div>
+                </div>
+
+                <label className="stock-modal-field">
+                  <span>Owner Sudo Password</span>
+                  <div className="stock-password-wrap">
+                    <input
+                      type={editShowPassword ? 'text' : 'password'}
+                      value={editSudoPassword}
+                      onChange={(event) => {
+                        setEditSudoPassword(event.target.value)
+                        setEditError('')
+                      }}
+                      placeholder="Enter Owner Sudo Password"
+                      autoComplete="off"
+                      required
+                    />
+                    <button
+                      type="button"
+                      className="stock-password-toggle"
+                      onClick={() => setEditShowPassword((v) => !v)}
+                    >
+                      {editShowPassword ? 'Hide' : 'Show'}
+                    </button>
+                  </div>
+                </label>
+
+                {editError && <p className="stock-modal-error" role="alert">{editError}</p>}
+
+                <div className="stock-modal-footer">
+                  <button
+                    type="button"
+                    className="stock-modal-cancel-btn"
+                    disabled={submittingEdit}
+                    onClick={() => {
+                      setEditStep('form')
+                      setEditSudoPassword('')
+                      setEditError('')
+                    }}
+                  >
+                    Back
+                  </button>
+                  <button
+                    type="submit"
+                    className="stock-modal-primary-btn"
+                    disabled={submittingEdit || !editSudoPassword.trim()}
+                  >
+                    {submittingEdit ? 'Saving...' : 'Confirm Save'}
+                  </button>
+                </div>
+              </form>
+            )}
+          </section>
+        </div>
+      )}
+
+      {/* Delete Stock Confirmation Modal (+ Fresh Owner Sudo Password) */}
+      {deletingItem && (
+        <div
+          className="stock-modal-backdrop"
+          role="presentation"
+          onMouseDown={(event) => {
+            if (!submittingDelete && event.target === event.currentTarget) closeDeleteModal()
+          }}
+        >
+          <section
+            className="stock-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="stock-delete-modal-title"
+          >
+            <header className="stock-modal-header">
+              <div>
+                <div className="stock-modal-title-row">
+                  <h2 id="stock-delete-modal-title">Delete Stock Item</h2>
+                  <span className="stock-modal-code-badge">{deletingItem.code}</span>
+                </div>
+                <p className="stock-modal-subtitle">
+                  This removes the item from Stock Quantity. Past completed bills remain intact.
+                </p>
+              </div>
+              <button
+                type="button"
+                className="stock-modal-close"
+                aria-label="Close delete dialog"
+                disabled={submittingDelete}
+                onClick={closeDeleteModal}
+              >
+                ×
+              </button>
+            </header>
+
+            <form className="stock-modal-body" onSubmit={handleConfirmDelete}>
+              <div className="stock-confirm-summary is-danger">
+                <div className="stock-confirm-row">
+                  <span>Item</span>
+                  <strong>{deletingItem.name} ({deletingItem.code})</strong>
+                </div>
+                <div className="stock-confirm-row">
+                  <span>Buying Price</span>
+                  <strong>{formatMoney(deletingItem.buyingPrice)}</strong>
+                </div>
+                <div className="stock-confirm-row">
+                  <span>Current Stock</span>
+                  <strong>{deletingItem.quantity} units</strong>
+                </div>
+              </div>
+
+              <label className="stock-modal-field">
+                <span>Owner Sudo Password</span>
+                <div className="stock-password-wrap">
+                  <input
+                    type={deleteShowPassword ? 'text' : 'password'}
+                    value={deleteSudoPassword}
+                    onChange={(event) => {
+                      setDeleteSudoPassword(event.target.value)
+                      setDeleteError('')
+                    }}
+                    placeholder="Enter Owner Sudo Password"
+                    autoComplete="off"
+                    required
+                  />
+                  <button
+                    type="button"
+                    className="stock-password-toggle"
+                    onClick={() => setDeleteShowPassword((v) => !v)}
+                  >
+                    {deleteShowPassword ? 'Hide' : 'Show'}
+                  </button>
+                </div>
+              </label>
+
+              {deleteError && <p className="stock-modal-error" role="alert">{deleteError}</p>}
+
+              <div className="stock-modal-footer">
+                <button
+                  type="button"
+                  className="stock-modal-cancel-btn"
+                  disabled={submittingDelete}
+                  onClick={closeDeleteModal}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="stock-modal-danger-btn"
+                  disabled={submittingDelete || !deleteSudoPassword.trim()}
+                >
+                  {submittingDelete ? 'Deleting...' : 'Confirm Delete'}
                 </button>
               </div>
             </form>

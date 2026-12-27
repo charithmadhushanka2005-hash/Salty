@@ -607,22 +607,35 @@ export async function createStockItem(input: {
   }))
 }
 
-export async function restockItem(id: string, quantity: number): Promise<StockItem> {
+export async function restockItem(
+  id: string,
+  quantity: number,
+  ownerToken?: string,
+): Promise<StockItem> {
   return mapStock(await apiFetch<ApiStockItem>(`/stock/${id}/restock`, {
     method: 'PATCH',
+    headers: ownerToken ? { 'X-Owner-Token': ownerToken } : undefined,
     body: JSON.stringify({ quantity }),
   }))
 }
 
-export async function updateStockItem(id: string, input: { name?: string; buying_price?: number }): Promise<StockItem> {
+export async function updateStockItem(
+  id: string,
+  input: { name?: string; buying_price?: number; add_quantity?: number },
+  ownerToken?: string,
+): Promise<StockItem> {
   return mapStock(await apiFetch<ApiStockItem>(`/stock/${id}`, {
-    method: 'PATCH',
+    method: 'PUT',
+    headers: ownerToken ? { 'X-Owner-Token': ownerToken } : undefined,
     body: JSON.stringify(input),
   }))
 }
 
-export async function deleteStockItem(id: string): Promise<void> {
-  await apiFetch<void>(`/stock/${id}`, { method: 'DELETE' })
+export async function deleteStockItem(id: string, ownerToken?: string): Promise<void> {
+  await apiFetch<void>(`/stock/${id}`, {
+    method: 'DELETE',
+    headers: ownerToken ? { 'X-Owner-Token': ownerToken } : undefined,
+  })
 }
 
 export async function getWorkers(): Promise<Worker[]> {
