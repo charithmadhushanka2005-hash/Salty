@@ -867,7 +867,7 @@ export default function SellingPage({
   const completedBillDate = completedBill ? new Date(completedBill.createdAt) : null
 
   return (
-    <div className="page-content selling-page">
+    <div className="page-content selling-page selling-redesign">
       <div className="page-heading">
         <div>
           <p className="eyebrow">POINT OF SALE</p>
@@ -894,14 +894,14 @@ export default function SellingPage({
         <div className="sale-main">
           <section className="panel sale-details">
             <div className="section-title">
-              <div className="section-icon icon-purple">
+              <div className="section-icon selling-accent-icon">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V8l8-5 8 5v12M8 20v-7h8v7M4 8l8 5 8-5" /></svg>
               </div>
               <div><h2>Sale details</h2><p>Customer and salesperson information</p></div>
             </div>
             <div className="sale-meta-grid">
               <label>
-                Customer name <span className="optional-label">OPTIONAL</span>
+                <span className="sale-field-label">Customer name <span className="optional-label">OPTIONAL</span></span>
                 <input
                   value={customerName}
                   onChange={(event) => setCustomerName(event.target.value)}
@@ -909,14 +909,14 @@ export default function SellingPage({
                 />
               </label>
               <label>
-                Default salesperson
+                <span className="sale-field-label">Default salesperson</span>
                 <select value={defaultWorkerId} onChange={(event) => changeDefaultWorker(event.target.value)} required>
                   <option value="">Select a worker</option>
                   {workers.map((worker) => <option key={worker.id} value={worker.id}>{worker.name}</option>)}
                 </select>
               </label>
               <label>
-                Customer Mobile Number <span className="optional-label">OPTIONAL</span>
+                <span className="sale-field-label">Customer Mobile Number <span className="optional-label">OPTIONAL</span></span>
                 <input
                   type="tel"
                   autoComplete="tel"
@@ -939,129 +939,165 @@ export default function SellingPage({
               </div>
               <span className="line-count">{rows.length} {rows.length === 1 ? 'line' : 'lines'}</span>
             </div>
-            <div className="table-scroll">
-              <table className="data-table sale-table">
-                <thead>
-                  <tr>
-                    <th>ITEM CODE</th>
-                    <th>ITEM</th>
-                    <th>QTY <span className="th-unit">(AVAILABLE)</span></th>
-                    <th>SELLING PRICE</th>
-                    <th>SOLD BY</th>
-                    <th className="align-right">TOTAL</th>
-                    <th aria-label="Actions" />
-                  </tr>
-                </thead>
-                <tbody>
-                  {rows.map((row) => {
-                    const item = getStockItem(row.itemCode)
-                    const quantity = Number(row.quantity)
-                    const price = Number(row.sellingPrice)
-                    const rowTotal = Number.isFinite(quantity * price) ? quantity * price : 0
-                    const rowErrors = errors[row.id] ?? {}
-                    return (
-                      <tr key={row.id}>
-                        <td>
-                          <input
-                            className={`table-input code-input ${rowErrors.itemCode ? 'input-error' : ''}`}
-                            list="stock-item-codes"
-                            value={row.itemCode}
-                            onChange={(event) => {
-                              const itemCode = event.target.value
-                              updateRow(row.id, 'itemCode', itemCode)
-                              if (normalizeItemCode(itemCode) !== normalizeItemCode(row.itemCode)) {
-                                updateRow(row.id, 'quantity', '1')
-                              }
-                            }}
-                            placeholder="e.g. sh001"
-                            aria-label="Item code"
-                            autoComplete="off"
-                            autoCapitalize="none"
-                            autoCorrect="off"
-                            spellCheck={false}
-                          />
-                          {rowErrors.itemCode && <small className="field-error">{rowErrors.itemCode}</small>}
-                        </td>
-                        <td>
-                          {item ? (
-                            <div className="sale-item-name">
-                              <strong>{item.name}</strong>
-                              <span>{categoryNames.get(item.category.toLowerCase()) ?? item.category}</span>
-                            </div>
-                          ) : <span className="muted-cell">Enter a code</span>}
-                        </td>
-                        <td>
-                          <div className="quantity-cell">
+            <div className="selling-item-card-list">
+              {rows.map((row) => {
+                const item = getStockItem(row.itemCode)
+                const quantity = Number(row.quantity)
+                const parsedQty = Number.isFinite(quantity) && quantity >= 1 ? Math.floor(quantity) : 1
+                const price = Number(row.sellingPrice)
+                const rowTotal = Number.isFinite(quantity * price) ? quantity * price : 0
+                const rowErrors = errors[row.id] ?? {}
+                const availQty = item ? getAvailableQuantity(item) : null
+                const availTone = availQty === null ? '' : availQty <= 0 ? 'is-out' : availQty <= 3 ? 'is-low' : 'is-ok'
+                return (
+                  <article className="selling-item-card-row" key={row.id}>
+                    <div className="selling-item-card-top">
+                      <div className="selling-item-code-wrap">
+                        <span className="selling-card-field-label">Item Code</span>
+                        <input
+                          className={`table-input selling-item-code-input ${rowErrors.itemCode ? 'input-error' : ''}`}
+                          list="stock-item-codes"
+                          value={row.itemCode}
+                          onChange={(event) => {
+                            const itemCode = event.target.value
+                            updateRow(row.id, 'itemCode', itemCode)
+                            if (normalizeItemCode(itemCode) !== normalizeItemCode(row.itemCode)) {
+                              updateRow(row.id, 'quantity', '1')
+                            }
+                          }}
+                          placeholder="e.g. sh001"
+                          aria-label="Item code"
+                          autoComplete="off"
+                          autoCapitalize="none"
+                          autoCorrect="off"
+                          spellCheck={false}
+                        />
+                        {rowErrors.itemCode && <small className="field-error">{rowErrors.itemCode}</small>}
+                      </div>
+
+                      <div className="selling-item-info">
+                        {item ? (
+                          <>
+                            <strong className="selling-item-title">{item.name}</strong>
+                            <span className="selling-item-category">
+                              {categoryNames.get(item.category.toLowerCase()) ?? item.category}
+                            </span>
+                          </>
+                        ) : (
+                          <span className="selling-item-placeholder">Enter an item code to load product</span>
+                        )}
+                      </div>
+
+                      <div className="selling-item-total">
+                        <span className="selling-card-field-label">Total</span>
+                        <strong>{formatMoney(rowTotal)}</strong>
+                      </div>
+                    </div>
+
+                    <div className="selling-item-card-controls">
+                      <div className="selling-item-control selling-item-qty-group">
+                        <span className="selling-card-field-label">Qty</span>
+                        <div className="selling-qty-row">
+                          <div className="selling-qty-stepper">
+                            <button
+                              type="button"
+                              className="selling-qty-btn"
+                              aria-label="Decrease quantity"
+                              disabled={parsedQty <= 1}
+                              onClick={() => updateRow(row.id, 'quantity', String(Math.max(1, parsedQty - 1)))}
+                            >
+                              −
+                            </button>
                             <input
-                              className={`table-input quantity-input ${rowErrors.quantity ? 'input-error' : ''}`}
+                              className={`table-input selling-qty-input ${rowErrors.quantity ? 'input-error' : ''}`}
                               type="number"
                               min="1"
                               step="1"
                               value={row.quantity}
                               onChange={(event) => updateRow(row.id, 'quantity', event.target.value)}
                               onBlur={() => {
-                                const quantity = Number(row.quantity)
-                                if (!row.quantity.trim() || (Number.isFinite(quantity) && quantity < 1)) {
+                                const q = Number(row.quantity)
+                                if (!row.quantity.trim() || (Number.isFinite(q) && q < 1)) {
                                   updateRow(row.id, 'quantity', '1')
                                 }
                               }}
                               aria-label="Quantity"
                             />
-                            <span className="available-stock">{item ? `${getAvailableQuantity(item)} available` : '—'}</span>
+                            <button
+                              type="button"
+                              className="selling-qty-btn"
+                              aria-label="Increase quantity"
+                              disabled={availQty !== null && parsedQty >= availQty}
+                              onClick={() => updateRow(row.id, 'quantity', String(parsedQty + 1))}
+                            >
+                              +
+                            </button>
                           </div>
-                          {rowErrors.quantity && <small className="field-error">{rowErrors.quantity}</small>}
-                        </td>
-                        <td>
-                          <div className="price-input-wrap">
-                            <span>Rs</span>
-                            <input
-                              className={`table-input price-input ${rowErrors.sellingPrice ? 'input-error' : ''}`}
-                              type="number"
-                              min="0.01"
-                              step="0.01"
-                              value={row.sellingPrice}
-                              onChange={(event) => updateRow(row.id, 'sellingPrice', event.target.value)}
-                              placeholder="0.00"
-                              aria-label="Selling price"
-                            />
-                          </div>
-                          {rowErrors.sellingPrice && <small className="field-error">{rowErrors.sellingPrice}</small>}
-                        </td>
-                        <td>
-                          <select
-                            className={`table-select worker-select ${rowErrors.workerId ? 'input-error' : ''}`}
-                            value={workers.some((worker) => worker.id === row.workerId) ? row.workerId : defaultWorkerId}
-                            onChange={(event) => updateRow(row.id, 'workerId', event.target.value)}
-                            aria-label="Worker who sold this item"
-                          >
-                            <option value="">Select</option>
-                            {workers.map((worker) => <option key={worker.id} value={worker.id}>{worker.name}</option>)}
-                          </select>
-                          {rowErrors.workerId && <small className="field-error">{rowErrors.workerId}</small>}
-                        </td>
-                        <td className="row-total">{formatMoney(rowTotal)}</td>
-                        <td>
-                          <button
-                            type="button"
-                            className="icon-button remove-line-button"
-                            aria-label="Remove item row"
-                            disabled={rows.length === 1}
-                            onClick={() => {
-                              setRows((current) => current.filter((entry) => entry.id !== row.id))
-                              setErrors((current) => {
-                                const { [row.id]: _removed, ...remaining } = current
-                                return remaining
-                              })
-                            }}
-                          >
-                            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14" /></svg>
-                          </button>
-                        </td>
-                      </tr>
-                    )
-                  })}
-                </tbody>
-              </table>
+                          {availQty !== null && (
+                            <span className={`selling-avail-badge ${availTone}`}>
+                              (Avail: {availQty})
+                            </span>
+                          )}
+                        </div>
+                        {rowErrors.quantity && <small className="field-error">{rowErrors.quantity}</small>}
+                      </div>
+
+                      <div className="selling-item-control selling-item-price-group">
+                        <span className="selling-card-field-label">Selling Price</span>
+                        <div className="selling-price-wrap">
+                          <span className="selling-price-prefix">LKR</span>
+                          <input
+                            className={`table-input selling-price-input ${rowErrors.sellingPrice ? 'input-error' : ''}`}
+                            type="number"
+                            min="0.01"
+                            step="0.01"
+                            value={row.sellingPrice}
+                            onChange={(event) => updateRow(row.id, 'sellingPrice', event.target.value)}
+                            placeholder="0.00"
+                            aria-label="Selling price"
+                          />
+                        </div>
+                        {rowErrors.sellingPrice && <small className="field-error">{rowErrors.sellingPrice}</small>}
+                      </div>
+
+                      <div className="selling-item-control selling-item-worker-group">
+                        <span className="selling-card-field-label">Sold By</span>
+                        <select
+                          className={`table-select selling-worker-select ${rowErrors.workerId ? 'input-error' : ''}`}
+                          value={workers.some((worker) => worker.id === row.workerId) ? row.workerId : defaultWorkerId}
+                          onChange={(event) => updateRow(row.id, 'workerId', event.target.value)}
+                          aria-label="Worker who sold this item"
+                        >
+                          <option value="">Select</option>
+                          {workers.map((worker) => <option key={worker.id} value={worker.id}>{worker.name}</option>)}
+                        </select>
+                        {rowErrors.workerId && <small className="field-error">{rowErrors.workerId}</small>}
+                      </div>
+
+                      <div className="selling-item-remove-wrap">
+                        <button
+                          type="button"
+                          className="selling-item-remove-btn"
+                          aria-label="Remove item row"
+                          disabled={rows.length === 1}
+                          onClick={() => {
+                            setRows((current) => current.filter((entry) => entry.id !== row.id))
+                            setErrors((current) => {
+                              const { [row.id]: _removed, ...remaining } = current
+                              return remaining
+                            })
+                          }}
+                        >
+                          <svg viewBox="0 0 24 24" aria-hidden="true">
+                            <path d="M3 6h18M8 6V4h8v2m-9 0 1 14h8l1-14M10 11v5m4-5v5" />
+                          </svg>
+                          Remove
+                        </button>
+                      </div>
+                    </div>
+                  </article>
+                )
+              })}
             </div>
             <datalist id="stock-item-codes">
               {stock.map((item) => (

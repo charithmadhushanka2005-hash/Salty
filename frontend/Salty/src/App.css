@@ -6557,3 +6557,504 @@ select:focus {
 .dashboard-redesign .contribution-track > span {
   background: var(--color-accent) !important;
 }
+
+/* =====================================================================
+   Step 3A: Web Table Typography Scale (App tables only; NOT PDFs/receipts)
+   ===================================================================== */
+.table-scroll {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.data-table th {
+  font-size: 0.8rem;
+  line-height: 1.35;
+  color: #C2CAD6 !important;
+  padding: 12px 14px;
+  letter-spacing: 0.04em;
+}
+
+.data-table td {
+  font-size: 0.94rem;
+  line-height: 1.45;
+  padding: 12px 14px;
+  font-variant-numeric: tabular-nums;
+}
+
+.data-table tbody tr {
+  min-height: 46px;
+}
+
+.data-table small,
+.data-table .item-code,
+.data-table .category-badge,
+.data-table .payment-method-badge,
+.data-table .exchange-badge,
+.data-table .prior-year-return-badge,
+.data-table .ranked-product small,
+.data-table .worker-number {
+  font-size: 0.79rem;
+  line-height: 1.35;
+}
+
+.data-table .table-money,
+.data-table .row-total,
+.data-table .worker-income,
+.data-table .positive-money,
+.data-table .negative-money {
+  font-variant-numeric: tabular-nums;
+}
+
+/* =====================================================================
+   Step 3A: Selling Page Sale Details Alignment & Option B Item Cards
+   Strictly scoped under .selling-redesign / .selling-item-card-row
+   ===================================================================== */
+.selling-redesign .selling-accent-icon {
+  color: var(--color-accent) !important;
+  background: var(--color-accent-soft) !important;
+  border: 1px solid rgba(255, 176, 0, 0.28);
+}
+
+.selling-redesign .sale-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+  align-items: end;
+}
+
+@media (max-width: 699px) {
+  .selling-redesign .sale-meta-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.selling-redesign .sale-meta-grid label {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin: 0;
+}
+
+.selling-redesign .sale-field-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 20px;
+  line-height: 1.25;
+  color: var(--color-muted);
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.selling-redesign .sale-field-label .optional-label {
+  margin: 0;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--color-subtle) !important;
+}
+
+.selling-redesign .sale-meta-grid input,
+.selling-redesign .sale-meta-grid select {
+  width: 100%;
+  height: 46px;
+  min-height: 46px;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0 13px;
+  border: 1px solid var(--color-border);
+  border-radius: 9px;
+  background: var(--color-surface-input);
+  color: var(--color-text);
+  font-size: 14px;
+  transition: border-color 130ms ease;
+}
+
+.selling-redesign .sale-meta-grid input:focus,
+.selling-redesign .sale-meta-grid select:focus {
+  outline: none;
+  border-color: var(--color-accent);
+}
+
+/* Option B: 2-line roomy tablet item cards */
+.selling-item-card-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.selling-item-card-row {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 15px 16px;
+  border: 1px solid var(--color-border);
+  border-radius: 12px;
+  background: var(--color-surface);
+  transition: border-color 130ms ease;
+}
+
+.selling-item-card-row:focus-within {
+  border-color: var(--color-accent);
+}
+
+.selling-card-field-label {
+  display: block;
+  margin-bottom: 5px;
+  color: var(--color-muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  line-height: 1.2;
+}
+
+.selling-item-card-top {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+}
+
+.selling-item-code-wrap {
+  flex: 0 0 136px;
+  min-width: 118px;
+}
+
+.selling-item-code-input {
+  width: 100%;
+  height: 44px;
+  min-height: 44px;
+  padding: 0 12px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  background: var(--color-surface-input);
+  color: var(--color-text);
+  font-size: 14px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  transition: border-color 130ms ease;
+}
+
+.selling-item-code-input:focus {
+  outline: none;
+  border-color: var(--color-accent);
+}
+
+.selling-item-info {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding-top: 16px;
+}
+
+.selling-item-title {
+  color: var(--color-text);
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.selling-item-category {
+  color: var(--color-muted);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.selling-item-placeholder {
+  color: var(--color-muted);
+  font-size: 13px;
+}
+
+.selling-item-total {
+  flex: 0 0 auto;
+  text-align: right;
+  padding-left: 10px;
+}
+
+.selling-item-total strong {
+  display: block;
+  color: var(--color-accent);
+  font-size: 17px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.selling-item-card-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px 14px;
+  padding-top: 12px;
+  border-top: 1px solid rgba(59, 63, 74, 0.72);
+}
+
+.selling-item-control {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.selling-item-qty-group {
+  flex: 0 0 auto;
+}
+
+.selling-qty-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.selling-qty-stepper {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  background: var(--color-surface-input);
+  overflow: hidden;
+}
+
+.selling-qty-btn {
+  width: 44px;
+  height: 44px;
+  border: 0;
+  background: var(--color-surface-raised);
+  color: var(--color-text);
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color 130ms ease, color 130ms ease;
+}
+
+.selling-qty-btn:hover:not(:disabled) {
+  background: var(--color-accent);
+  color: var(--color-accent-text);
+}
+
+.selling-qty-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.selling-qty-input {
+  width: 54px;
+  height: 44px;
+  min-height: 44px;
+  padding: 0 4px;
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  color: var(--color-text) !important;
+  font-size: 15px;
+  font-weight: 700;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.selling-qty-input:focus {
+  outline: none;
+}
+
+.selling-avail-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.selling-avail-badge.is-ok {
+  color: var(--color-green);
+  background: rgba(52, 211, 153, 0.12);
+  border: 1px solid rgba(52, 211, 153, 0.3);
+}
+
+.selling-avail-badge.is-low {
+  color: var(--color-accent);
+  background: rgba(255, 176, 0, 0.12);
+  border: 1px solid rgba(255, 176, 0, 0.35);
+}
+
+.selling-avail-badge.is-out {
+  color: var(--color-red);
+  background: rgba(248, 113, 113, 0.12);
+  border: 1px solid rgba(248, 113, 113, 0.35);
+}
+
+.selling-item-price-group {
+  flex: 1 1 145px;
+  min-width: 132px;
+}
+
+.selling-price-wrap {
+  display: flex;
+  align-items: center;
+  height: 44px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  background: var(--color-surface-input);
+  overflow: hidden;
+  transition: border-color 130ms ease;
+}
+
+.selling-price-wrap:focus-within {
+  border-color: var(--color-accent);
+}
+
+.selling-price-prefix {
+  padding: 0 10px;
+  color: var(--color-muted);
+  font-size: 12.5px;
+  font-weight: 700;
+  border-right: 1px solid var(--color-border);
+  line-height: 44px;
+  background: rgba(59, 63, 74, 0.25);
+}
+
+.selling-price-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 44px;
+  min-height: 44px;
+  padding: 0 10px;
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  color: var(--color-text) !important;
+  font-size: 14.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.selling-price-input:focus {
+  outline: none;
+}
+
+.selling-item-worker-group {
+  flex: 1 1 155px;
+  min-width: 138px;
+}
+
+.selling-worker-select {
+  width: 100%;
+  height: 44px;
+  min-height: 44px;
+  padding: 0 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  background: var(--color-surface-input);
+  color: var(--color-text);
+  font-size: 14px;
+  transition: border-color 130ms ease;
+}
+
+.selling-worker-select:focus {
+  outline: none;
+  border-color: var(--color-accent);
+}
+
+.selling-item-remove-wrap {
+  flex: 0 0 auto;
+  margin-left: auto;
+}
+
+.selling-item-remove-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 44px;
+  min-height: 44px;
+  padding: 0 12px;
+  border: 1px solid rgba(248, 113, 113, 0.48);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--color-red);
+  font-size: 13px;
+  font-weight: 650;
+  cursor: pointer;
+  transition: background-color 130ms ease, border-color 130ms ease;
+}
+
+.selling-item-remove-btn svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.selling-item-remove-btn:hover:not(:disabled) {
+  background: rgba(248, 113, 113, 0.14);
+  border-color: var(--color-red);
+}
+
+.selling-item-remove-btn:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+}
+
+/* Tablet touch targets for Add Item & Complete Bill */
+.selling-redesign .button-add-line,
+.selling-redesign .generate-button {
+  min-height: 48px;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+/* Clean Daily Sales History active day tab */
+.selling-redesign .history-date-tab {
+  min-height: 54px;
+  padding: 9px 14px;
+  transition: background-color 130ms ease, border-color 130ms ease, color 130ms ease;
+}
+
+.selling-redesign .history-date-tab span {
+  font-size: 12px;
+}
+
+.selling-redesign .history-date-tab small {
+  font-size: 11px;
+}
+
+.selling-redesign .history-date-tab.active {
+  background: var(--color-accent) !important;
+  border-color: var(--color-accent) !important;
+  color: var(--color-accent-text) !important;
+  box-shadow: none !important;
+}
+
+.selling-redesign .history-date-tab.active span,
+.selling-redesign .history-date-tab.active small {
+  color: var(--color-accent-text) !important;
+}
+
+@media (max-width: 899px) {
+  .selling-item-card-top {
+    flex-wrap: wrap;
+  }
+
+  .selling-item-info {
+    padding-top: 0;
+    order: 3;
+    flex-basis: 100%;
+  }
+
+  .selling-item-total {
+    margin-left: auto;
+  }
+
+  .selling-item-remove-wrap {
+    margin-left: 0;
+  }
+}
