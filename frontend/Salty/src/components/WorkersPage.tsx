@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
 import * as api from '../api'
 import type { Bill, Worker } from '../types'
 import {
@@ -26,6 +26,12 @@ function formatMoney(value: number) {
   }).format(value)
 }
 
+function valueToneClass(value: number): string {
+  if (value > 0) return 'workers-positive'
+  if (value < 0) return 'workers-negative'
+  return 'workers-zero'
+}
+
 export default function WorkersPage({
   shopName,
   brandLogoDataUrl,
@@ -38,14 +44,26 @@ export default function WorkersPage({
 }: WorkersPageProps) {
   const [newName, setNewName] = useState('')
   const [addError, setAddError] = useState('')
-  const [editingId, setEditingId] = useState<string | null>(null)
-  const [editingName, setEditingName] = useState('')
-  const [editError, setEditError] = useState('')
+  const [successBanner, setSuccessBanner] = useState('')
+  const [searchQuery, setSearchQuery] = useState('')
   const [savingWorker, setSavingWorker] = useState(false)
   const [pdfError, setPdfError] = useState('')
   const [allBills, setAllBills] = useState<Bill[]>([])
   const [loadingSalesHistory, setLoadingSalesHistory] = useState(true)
   const [salesHistoryError, setSalesHistoryError] = useState('')
+
+  // Edit Worker Modal (No sudo password)
+  const [editingWorker, setEditingWorker] = useState<Worker | null>(null)
+  const [editStep, setEditStep] = useState<'form' | 'confirm'>('form')
+  const [editingName, setEditingName] = useState('')
+  const [editError, setEditError] = useState('')
+  const [submittingEdit, setSubmittingEdit] = useState(false)
+
+  // Delete Worker Modal (No sudo password)
+  const [deletingWorker, setDeletingWorker] = useState<Worker | null>(null)
+  const [deleteError, setDeleteError] = useState('')
+  const [submittingDelete, setSubmittingDelete] = useState(false)
+
   const currentSLYear = useMemo(() => api.getCurrentSriLankaYear(), [])
 
   useEffect(() => {
@@ -62,6 +80,61 @@ export default function WorkersPage({
       })
     return () => controller.abort()
   }, [currentSLYear])
+
+  const closeEditModal = useCallback(() => {
+    if (submittingEdit) return
+    setEditingWorker(null)
+    setEditStep('form')
+    setEditingName('')
+    setEditError('')
+  }, [submittingEdit])
+
+  const closeDeleteModal = useCallback(() => {
+    if (submittingDelete) return
+    setDeletingWorker(null)
+    setDeleteError('')
+  }, [submittingDelete])
+
+  const hasAnyModalOpen = Boolean(editingWorker || deletingWorker)
+
+  useEffect(() => {
+    if (!hasAnyModalOpen) return
+
+    const bodyOverflow = document.body.style.overflow
+    const documentOverflow = document.documentElement.style.overflow
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      if (editingWorker) {
+        if (submittingEdit) return
+        if (editStep === 'confirm') {
+          setEditStep('form')
+          setEditError('')
+        } else {
+          closeEditModal()
+        }
+      } else if (deletingWorker) {
+        closeDeleteModal()
+      }
+    }
+
+    document.body.style.overflow = 'hidden'
+    document.documentElement.style.overflow = 'hidden'
+    window.addEventListener('keydown', handleEscape)
+    return () => {
+      document.body.style.overflow = bodyOverflow
+      document.documentElement.style.overflow = documentOverflow
+      window.removeEventListener('keydown', handleEscape)
+    }
+  }, [
+    hasAnyModalOpen,
+    editingWorker,
+    editStep,
+    submittingEdit,
+    deletingWorker,
+    closeEditModal,
+    closeDeleteModal,
+  ])
 
   const workerTotals = useMemo(
     () => computeWorkerTotals(allBills, workers, {
@@ -80,6 +153,15 @@ export default function WorkersPage({
     () => unusedExchangeCreditForBills(allBills),
     [allBills],
   )
+
+  const filteredWorkers = useMemo(() => {
+    const query = searchQuery.trim().toLowerCase()
+    if (!query) return workers
+    return workers.filter((worker) =>
+      worker.name.toLowerCase().includes(query) ||
+      String(worker.id).toLowerCase().includes(query),
+    )
+  }, [workers, searchQuery])
 
   async function downloadWorkersPdf() {
     try {
@@ -152,10 +234,12 @@ export default function WorkersPage({
       return
     }
     setSavingWorker(true)
+    setSuccessBanner('')
     try {
       await onAddWorker(name)
       setNewName('')
       setAddError('')
+      setSuccessBanner(`Added ${name} to active workers.`)
     } catch (error) {
       setAddError(error instanceof Error ? error.message : 'This worker could not be added.')
     } finally {
@@ -163,58 +247,79 @@ export default function WorkersPage({
     }
   }
 
-  function startEditing(worker: Worker) {
-    setEditingId(worker.id)
+  function openEditModal(worker: Worker) {
+    setEditingWorker(worker)
+    setEditStep('form')
     setEditingName(worker.name)
     setEditError('')
+    setSuccessBanner('')
   }
 
-  async function saveEdit(worker: Worker) {
+  function handleEditSubmitStep(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!editingWorker) return
     const name = editingName.trim()
     if (!name) {
       setEditError('Worker name cannot be empty.')
       return
     }
+    if (name === editingWorker.name) {
+      setEditError('Enter a different worker name to save changes.')
+      return
+    }
     if (workers.some((entry) =>
-      entry.id !== worker.id && entry.name.trim().toLowerCase() === name.toLowerCase(),
+      entry.id !== editingWorker.id && entry.name.trim().toLowerCase() === name.toLowerCase(),
     )) {
       setEditError('A worker with this name already exists.')
       return
     }
-    setSavingWorker(true)
+    setEditError('')
+    setEditStep('confirm')
+  }
+
+  async function handleConfirmEdit() {
+    if (!editingWorker) return
+    const name = editingName.trim()
+    setSubmittingEdit(true)
+    setEditError('')
     try {
-      await onEditWorker(worker.id, name)
-      setEditingId(null)
+      await onEditWorker(editingWorker.id, name)
+      setSuccessBanner(`Renamed ${editingWorker.name} to ${name}.`)
+      setEditingWorker(null)
+      setEditStep('form')
       setEditingName('')
-      setEditError('')
     } catch (error) {
       setEditError(error instanceof Error ? error.message : 'This worker could not be renamed.')
     } finally {
-      setSavingWorker(false)
+      setSubmittingEdit(false)
     }
   }
 
-  async function deleteWorker(worker: Worker) {
-    if (window.confirm(`Delete ${worker.name} from the active worker list? Their name will remain on saved bills.`)) {
-      setSavingWorker(true)
-      try {
-        await onDeleteWorker(worker.id)
-        if (editingId === worker.id) {
-          setEditingId(null)
-          setEditingName('')
-          setEditError('')
-        }
-      } catch (error) {
-        setEditError(error instanceof Error ? error.message : 'This worker could not be removed.')
-      } finally {
-        setSavingWorker(false)
-      }
+  function openDeleteModal(worker: Worker) {
+    setDeletingWorker(worker)
+    setDeleteError('')
+    setSuccessBanner('')
+  }
+
+  async function handleConfirmDelete() {
+    if (!deletingWorker) return
+    setSubmittingDelete(true)
+    setDeleteError('')
+    try {
+      const removedName = deletingWorker.name
+      await onDeleteWorker(deletingWorker.id)
+      setSuccessBanner(`Removed ${removedName} from the active worker list. Past bills remain intact.`)
+      setDeletingWorker(null)
+    } catch (error) {
+      setDeleteError(error instanceof Error ? error.message : 'This worker could not be removed.')
+    } finally {
+      setSubmittingDelete(false)
     }
   }
 
   return (
-    <div className="page-content workers-page">
-      <div className="page-heading">
+    <div className="page-content workers-page workers-redesign">
+      <div className="page-heading workers-heading">
         <div>
           <p className="eyebrow">YOUR TEAM</p>
           <h1>Workers information</h1>
@@ -224,18 +329,31 @@ export default function WorkersPage({
           <span className="stat-label">Active workers</span>
           <strong>{workers.length}</strong>
         </div>
-        <button type="button" className="button button-backup" onClick={downloadWorkersPdf}>
+        <button type="button" className="button button-backup workers-pdf-btn" onClick={downloadWorkersPdf}>
           Download Workers PDF
         </button>
       </div>
+
       {pdfError && <p className="form-error" role="alert">{pdfError}</p>}
       {salesHistoryError && <p className="form-error" role="alert">{salesHistoryError}</p>}
       {loadingSalesHistory && <p className="status-message" role="status">Loading {currentSLYear} worker sales...</p>}
-      {savingWorker && <p className="status-message" role="status">Saving worker changes...</p>}
+      {successBanner && (
+        <div className="workers-success-banner" role="status">
+          <span>{successBanner}</span>
+          <button
+            type="button"
+            className="workers-banner-dismiss"
+            aria-label="Dismiss message"
+            onClick={() => setSuccessBanner('')}
+          >
+            ×
+          </button>
+        </div>
+      )}
 
-      <section className="panel worker-add-panel">
+      <section className="panel worker-add-panel workers-card">
         <div className="section-title">
-          <div className="section-icon icon-purple">
+          <div className="section-icon workers-accent-icon">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 19a6 6 0 0 0-12 0m6-9a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm11-3v6m-3-3h6" /></svg>
           </div>
           <div>
@@ -243,8 +361,8 @@ export default function WorkersPage({
             <p>New workers will be available immediately during checkout.</p>
           </div>
         </div>
-        <form className="worker-add-form" onSubmit={addWorker} noValidate>
-          <label className="worker-name-field">
+        <form className="workers-add-form" onSubmit={addWorker} noValidate>
+          <label className="workers-add-field">
             <span>Worker name</span>
             <input
               value={newName}
@@ -258,17 +376,17 @@ export default function WorkersPage({
               autoComplete="off"
             />
           </label>
-          <button type="submit" className="button button-primary worker-add-button" disabled={savingWorker}>
+          <button type="submit" className="workers-add-submit" disabled={savingWorker}>
             {savingWorker ? 'Saving...' : <><span>+</span> Add worker</>}
           </button>
         </form>
-        {addError && <p className="form-error" role="alert">{addError}</p>}
+        {addError && <p className="workers-inline-error" role="alert">{addError}</p>}
       </section>
 
-      <section className="panel worker-list-panel">
-        <div className="worker-list-heading">
+      <section className="panel worker-list-panel workers-card">
+        <div className="workers-list-toolbar">
           <div className="section-title">
-            <div className="section-icon icon-green">
+            <div className="section-icon workers-green-icon">
               <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3" /><path d="M3 20v-1a6 6 0 0 1 12 0v1m2-15a3 3 0 0 1 0 6m1 3a5 5 0 0 1 3 5v1" /></svg>
             </div>
             <div>
@@ -276,107 +394,126 @@ export default function WorkersPage({
               <p>{currentSLYear} sales totals from completed bills</p>
             </div>
           </div>
-          <span className="period-count">{workers.length} {workers.length === 1 ? 'worker' : 'workers'}</span>
+
+          <div className="workers-toolbar-right">
+            <div className="workers-search-wrap">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.8" /><path d="m16 16 4.5 4.5" /></svg>
+              <input
+                type="text"
+                className="workers-search-input"
+                aria-label="Search workers by name"
+                placeholder="Search workers..."
+                value={searchQuery}
+                onChange={(event) => setSearchQuery(event.target.value)}
+                autoComplete="off"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  className="workers-search-clear"
+                  aria-label="Clear worker search"
+                  onClick={() => setSearchQuery('')}
+                >
+                  ×
+                </button>
+              )}
+            </div>
+            <span className="period-count workers-count-pill">
+              {filteredWorkers.length} {filteredWorkers.length === 1 ? 'worker' : 'workers'}
+            </span>
+          </div>
         </div>
+
         <div className="table-scroll">
-          <table className="data-table workers-table">
+          <table className="data-table workers-table workers-data-table">
             <thead>
               <tr>
                 <th>#</th>
                 <th>WORKER NAME</th>
-                <th>NET ITEMS SOLD</th>
-                <th>NET SALES INCOME</th>
-                <th>NET COST</th>
-                <th>NET PROFIT</th>
-                <th className="workers-actions-heading">ACTIONS</th>
+                <th className="align-right">NET ITEMS SOLD</th>
+                <th className="align-right">NET SALES INCOME</th>
+                <th className="align-right">NET COST</th>
+                <th className="align-right">NET PROFIT</th>
+                <th className="align-right">ACTIONS</th>
               </tr>
             </thead>
             <tbody>
-              {workers.map((worker, index) => {
+              {filteredWorkers.map((worker, index) => {
                 const sales = workerSales.get(worker.id)
-                const isEditing = editingId === worker.id
+                const qty = sales?.quantity ?? 0
+                const income = sales?.income ?? 0
+                const cost = sales?.cost ?? 0
+                const profit = sales?.profit ?? 0
                 return (
                   <tr key={worker.id}>
                     <td className="worker-number">{String(index + 1).padStart(2, '0')}</td>
                     <td>
-                      {isEditing ? (
-                        <div className="worker-edit-cell">
-                          <input
-                            value={editingName}
-                            onChange={(event) => {
-                              setEditingName(event.target.value)
-                              setEditError('')
-                            }}
-                            aria-label={`Rename ${worker.name}`}
-                            aria-invalid={Boolean(editError)}
-                            autoFocus
-                          />
-                          {editError && <small className="field-error">{editError}</small>}
-                        </div>
-                      ) : (
-                        <span className="dashboard-worker">
-                          <span className="worker-avatar">{worker.name.slice(0, 1).toUpperCase()}</span>
-                          <strong>{worker.name}</strong>
-                        </span>
-                      )}
+                      <span className="workers-name-cell">
+                        <span className="workers-avatar">{worker.name.slice(0, 1).toUpperCase()}</span>
+                        <strong>{worker.name}</strong>
+                      </span>
                     </td>
-                    <td className={sales && sales.quantity < 0 ? 'negative-money' : ''}>
-                      {sales?.quantity ?? 0} {(sales?.quantity ?? 0) === 1 ? 'piece' : 'pieces'}
+                    <td className={`align-right workers-num ${qty < 0 ? 'workers-negative' : ''}`}>
+                      {qty} {qty === 1 ? 'piece' : 'pieces'}
                     </td>
-                    <td className={sales && sales.income < 0 ? 'negative-money' : 'worker-income'}>
-                      {formatMoney(sales?.income ?? 0)}
+                    <td className={`align-right workers-num ${valueToneClass(income)}`}>
+                      {formatMoney(income)}
                     </td>
-                    <td className={sales && sales.cost < 0 ? 'negative-money' : ''}>
-                      {formatMoney(sales?.cost ?? 0)}
+                    <td className={`align-right workers-num ${cost < 0 ? 'workers-negative' : ''}`}>
+                      {formatMoney(cost)}
                     </td>
-                    <td className={sales && sales.profit < 0 ? 'negative-money' : ''}>
-                      {formatMoney(sales?.profit ?? 0)}
+                    <td className={`align-right workers-num ${valueToneClass(profit)}`}>
+                      <strong>{formatMoney(profit)}</strong>
                     </td>
-                    <td>
-                      <div className="worker-row-actions">
-                        {isEditing ? (
-                          <>
-                            <button type="button" className="button button-save-worker" onClick={() => saveEdit(worker)} disabled={savingWorker}>Save</button>
-                            <button
-                              type="button"
-                              className="button button-cancel-worker"
-                              disabled={savingWorker}
-                              onClick={() => {
-                                setEditingId(null)
-                                setEditingName('')
-                                setEditError('')
-                              }}
-                            >
-                              Cancel
-                            </button>
-                          </>
-                        ) : (
-                          <>
-                            <button type="button" className="button button-edit-worker" onClick={() => startEditing(worker)} disabled={savingWorker}>Edit</button>
-                            <button
-                              type="button"
-                              className="icon-button delete-button worker-delete-button"
-                              aria-label={`Delete ${worker.name}`}
-                              disabled={savingWorker}
-                              onClick={() => deleteWorker(worker)}
-                            >
-                              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3m3 0-.8 13H6.8L6 7m4 4v5m4-5v5" /></svg>
-                            </button>
-                          </>
-                        )}
+                    <td className="align-right">
+                      <div className="workers-row-actions">
+                        <button
+                          type="button"
+                          className="workers-action-btn is-edit"
+                          aria-label={`Edit ${worker.name}`}
+                          disabled={savingWorker}
+                          onClick={() => openEditModal(worker)}
+                        >
+                          Edit
+                        </button>
+                        <button
+                          type="button"
+                          className="workers-action-btn is-delete"
+                          aria-label={`Delete ${worker.name}`}
+                          disabled={savingWorker}
+                          onClick={() => openDeleteModal(worker)}
+                        >
+                          Delete
+                        </button>
                       </div>
                     </td>
                   </tr>
                 )
               })}
-              {workers.length === 0 && (
+              {filteredWorkers.length === 0 && (
                 <tr>
-                  <td className="empty-table" colSpan={7}>No active workers yet. Add a worker above to enable checkout assignments.</td>
+                  <td className="empty-table" colSpan={7}>
+                    {workers.length === 0 ? (
+                      'No active workers yet. Add a worker above to enable checkout assignments.'
+                    ) : (
+                      <div className="workers-empty-search">
+                        <span>No workers match &ldquo;{searchQuery.trim()}&rdquo;.</span>
+                        <button
+                          type="button"
+                          className="workers-clear-search-btn"
+                          onClick={() => setSearchQuery('')}
+                        >
+                          Clear Search
+                        </button>
+                      </div>
+                    )}
+                  </td>
                 </tr>
               )}
             </tbody>
           </table>
         </div>
+
         <div className="workers-note">
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v5m0-8h.01" /></svg>
           Deleting a worker only removes them from the active list. Their name and sales history remain on saved bills.
@@ -387,6 +524,172 @@ export default function WorkersPage({
           </p>
         )}
       </section>
+
+      {/* Edit Worker Modal (No Sudo Password) */}
+      {editingWorker && (
+        <div
+          className="workers-modal-backdrop"
+          role="presentation"
+          onMouseDown={(event) => {
+            if (!submittingEdit && event.target === event.currentTarget) closeEditModal()
+          }}
+        >
+          <section
+            className="workers-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="workers-edit-modal-title"
+          >
+            <header className="workers-modal-header">
+              <div>
+                <h2 id="workers-edit-modal-title">
+                  {editStep === 'form' ? 'Edit Worker' : 'Confirm Worker Update'}
+                </h2>
+                <p className="workers-modal-subtitle">
+                  {editStep === 'form'
+                    ? 'Update the worker name displayed on checkout and future bills.'
+                    : 'Please confirm this worker name change before saving.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                className="workers-modal-close"
+                aria-label="Close edit dialog"
+                disabled={submittingEdit}
+                onClick={closeEditModal}
+              >
+                ×
+              </button>
+            </header>
+
+            {editStep === 'form' ? (
+              <form className="workers-modal-body" onSubmit={handleEditSubmitStep}>
+                <label className="workers-modal-field">
+                  <span>Worker Name</span>
+                  <input
+                    value={editingName}
+                    onChange={(event) => {
+                      setEditingName(event.target.value)
+                      setEditError('')
+                    }}
+                    placeholder="Enter worker name"
+                    autoFocus
+                    required
+                  />
+                </label>
+                {editError && <p className="workers-inline-error" role="alert">{editError}</p>}
+                <div className="workers-modal-footer">
+                  <button type="button" className="workers-modal-cancel-btn" onClick={closeEditModal}>
+                    Cancel
+                  </button>
+                  <button type="submit" className="workers-modal-primary-btn">
+                    Save Changes
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <div className="workers-modal-body">
+                <div className="workers-confirm-summary">
+                  <div className="workers-confirm-row">
+                    <span>Current Name</span>
+                    <strong>{editingWorker.name}</strong>
+                  </div>
+                  <div className="workers-confirm-row">
+                    <span>New Name</span>
+                    <strong className="workers-confirm-accent">{editingName.trim()}</strong>
+                  </div>
+                </div>
+                {editError && <p className="workers-inline-error" role="alert">{editError}</p>}
+                <div className="workers-modal-footer">
+                  <button
+                    type="button"
+                    className="workers-modal-cancel-btn"
+                    disabled={submittingEdit}
+                    onClick={() => {
+                      setEditStep('form')
+                      setEditError('')
+                    }}
+                  >
+                    Back
+                  </button>
+                  <button
+                    type="button"
+                    className="workers-modal-primary-btn"
+                    disabled={submittingEdit}
+                    onClick={() => void handleConfirmEdit()}
+                  >
+                    {submittingEdit ? 'Saving...' : 'Confirm Save'}
+                  </button>
+                </div>
+              </div>
+            )}
+          </section>
+        </div>
+      )}
+
+      {/* Delete Worker Confirmation Modal (No Sudo Password) */}
+      {deletingWorker && (
+        <div
+          className="workers-modal-backdrop"
+          role="presentation"
+          onMouseDown={(event) => {
+            if (!submittingDelete && event.target === event.currentTarget) closeDeleteModal()
+          }}
+        >
+          <section
+            className="workers-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="workers-delete-modal-title"
+          >
+            <header className="workers-modal-header">
+              <div>
+                <h2 id="workers-delete-modal-title">Delete Worker</h2>
+                <p className="workers-modal-subtitle">
+                  Removing a worker hides them from checkout. Past completed bills remain intact.
+                </p>
+              </div>
+              <button
+                type="button"
+                className="workers-modal-close"
+                aria-label="Close delete dialog"
+                disabled={submittingDelete}
+                onClick={closeDeleteModal}
+              >
+                ×
+              </button>
+            </header>
+
+            <div className="workers-modal-body">
+              <div className="workers-confirm-summary is-danger">
+                <div className="workers-confirm-row">
+                  <span>Worker to Remove</span>
+                  <strong>{deletingWorker.name}</strong>
+                </div>
+              </div>
+              {deleteError && <p className="workers-inline-error" role="alert">{deleteError}</p>}
+              <div className="workers-modal-footer">
+                <button
+                  type="button"
+                  className="workers-modal-cancel-btn"
+                  disabled={submittingDelete}
+                  onClick={closeDeleteModal}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="workers-modal-danger-btn"
+                  disabled={submittingDelete}
+                  onClick={() => void handleConfirmDelete()}
+                >
+                  {submittingDelete ? 'Deleting...' : 'Confirm Delete'}
+                </button>
+              </div>
+            </div>
+          </section>
+        </div>
+      )}
     </div>
   )
 }
