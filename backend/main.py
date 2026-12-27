@@ -787,6 +787,14 @@ def delete_shop_as_host(
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
+def item_code_sort_key(code: str) -> tuple[str, int, str]:
+    normalized = normalize_item_code(code)
+    match = re.match(r"^([a-z]+)(\d+)$", normalized)
+    if match:
+        return (match.group(1), int(match.group(2)), normalized)
+    return (normalized, 0, normalized)
+
+
 def next_item_code(db: Session, shop_id: int, category: str) -> str:
     category_row = (
         db.query(ShopCategory)
@@ -813,12 +821,8 @@ def next_item_code(db: Session, shop_id: int, category: str) -> str:
         match = pattern.match(normalize_item_code(code))
         if match:
             highest = max(highest, int(match.group(1)))
-    if highest >= 999:
-        raise HTTPException(
-            status_code=409,
-            detail=f"No item codes remain for the {category_row.name} category.",
-        )
-    return normalize_item_code(f"{prefix}{highest + 1:03d}")
+    next_num = highest + 1
+    return normalize_item_code(f"{prefix}{next_num:03d}")
 
 
 def calculate_bill_days_ago(created_at_str: str) -> int:
@@ -2061,12 +2065,13 @@ def list_stock(
     db: Session = Depends(get_db),
 ):
     ensure_year_rollover(db, current_shop.id)
-    return (
+    items = (
         db.query(StockItem)
         .filter(StockItem.shop_id == current_shop.id)
-        .order_by(func.lower(StockItem.code))
         .all()
     )
+    items.sort(key=lambda item: item_code_sort_key(item.code))
+    return items
 
 
 @app.get("/api/stock/next-code/{category}")
@@ -2130,12 +2135,13 @@ def create_stock_item(
 def restock_item(
     item_id: int,
     payload: RestockRequest,
-    current_shop: ShopAccount = Depends(get_current_shop),
+    current_shop: ShopAccount = Depends(require_owner_unlock),
     db: Session = Depends(get_db),
 ):
     item = (
         db.query(StockItem)
         .filter(StockItem.id == item_id, StockItem.shop_id == current_shop.id)
+        .with_for_update()
         .first()
     )
     if item is None:
@@ -2146,25 +2152,50 @@ def restock_item(
     return item
 
 
+@app.put("/api/stock/{item_id}", response_model=StockResponse)
 @app.patch("/api/stock/{item_id}", response_model=StockResponse)
 def update_stock_item(
     item_id: int,
     payload: StockUpdate,
-    current_shop: ShopAccount = Depends(get_current_shop),
+    current_shop: ShopAccount = Depends(require_owner_unlock),
     db: Session = Depends(get_db),
 ):
     item = (
         db.query(StockItem)
         .filter(StockItem.id == item_id, StockItem.shop_id == current_shop.id)
+        .with_for_update()
         .first()
     )
     if item is None:
         raise HTTPException(status_code=404, detail="Stock item not found.")
     updates = payload.model_dump(exclude_unset=True)
-    if "name" in updates:
+    if "name" in updates and updates["name"] is not None:
         updates["name"] = updates["name"].strip()
         if not updates["name"]:
             raise HTTPException(status_code=422, detail="Item name cannot be empty.")
+    elif "name" in updates and updates["name"] is None:
+        updates.pop("name")
+    if "buying_price" in updates and updates["buying_price"] is not None:
+        if updates["buying_price"] <= 0:
+            raise HTTPException(
+                status_code=400,
+                detail="Buying price must be greater than 0.",
+            )
+    elif "buying_price" in updates:
+        updates.pop("buying_price")
+    add_quantity = updates.pop("add_quantity", None)
+    if add_quantity is not None:
+        if add_quantity < 0:
+            raise HTTPException(
+                status_code=400,
+                detail="Additional stock quantity cannot be negative.",
+            )
+        if item.quantity + add_quantity < 0:
+            raise HTTPException(
+                status_code=400,
+                detail="Resulting stock quantity cannot be negative.",
+            )
+        item.quantity += add_quantity
     for key, value in updates.items():
         setattr(item, key, value)
     db.commit()
@@ -2175,12 +2206,13 @@ def update_stock_item(
 @app.delete("/api/stock/{item_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_stock_item(
     item_id: int,
-    current_shop: ShopAccount = Depends(get_current_shop),
+    current_shop: ShopAccount = Depends(require_owner_unlock),
     db: Session = Depends(get_db),
 ):
     item = (
         db.query(StockItem)
         .filter(StockItem.id == item_id, StockItem.shop_id == current_shop.id)
+        .with_for_update()
         .first()
     )
     if item is None:
