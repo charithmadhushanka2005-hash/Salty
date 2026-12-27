@@ -5604,3 +5604,317 @@ select:focus {
   font-size: 12px;
   font-weight: 700;
 }
+
+/* Year-End Rollover Banner & Two-Step Safety Modal */
+.yearly-archive-stack {
+  display: grid;
+  gap: 12px;
+  margin-bottom: 20px;
+}
+
+.yearly-archive-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  padding: 16px 20px;
+  border: 1px solid #f59e0b;
+  border-left: 4px solid #d97706;
+  border-radius: 13px;
+  background: linear-gradient(180deg, #fffbeb 0%, #fef3c7 100%);
+  box-shadow: 0 4px 14px rgba(217, 119, 6, 0.08);
+}
+
+.yearly-archive-banner-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  min-width: 0;
+}
+
+.yearly-archive-icon {
+  width: 38px;
+  height: 38px;
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  border-radius: 10px;
+  background: #fde68a;
+  color: #92400e;
+}
+
+.yearly-archive-icon svg {
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.85;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.yearly-archive-copy h2 {
+  margin: 0;
+  color: #78350f;
+  font-size: 15px;
+  font-weight: 750;
+  letter-spacing: -0.2px;
+}
+
+.yearly-archive-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.yearly-archive-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.78);
+  border: 1px solid #fcd34d;
+  color: #92400e;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.yearly-archive-copy p {
+  margin: 5px 0 0;
+  color: #92400e;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.yearly-archive-btn {
+  flex: 0 0 auto;
+  background: #b45309;
+  color: #fff;
+  border-color: #92400e;
+  font-size: 12px;
+  font-weight: 700;
+  box-shadow: 0 3px 8px rgba(180, 83, 9, 0.2);
+}
+
+.yearly-archive-btn:hover:not(:disabled) {
+  background: #92400e;
+}
+
+.yearly-archive-compact-wrap {
+  max-width: 1360px;
+  margin: 18px auto -18px;
+  padding: 0 5.3%;
+}
+
+.yearly-archive-compact {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 11px 16px;
+  border: 1px solid #f59e0b;
+  border-radius: 11px;
+  background: #fffbeb;
+  color: #78350f;
+  font-size: 12px;
+}
+
+.yearly-archive-compact-copy {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.yearly-archive-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #d97706;
+  box-shadow: 0 0 0 3px #fde68a;
+}
+
+.yearly-archive-toast {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  border-radius: 11px;
+  border: 1px solid #86efac;
+  background: #f0fdf4;
+  color: #166534;
+  font-size: 12.5px;
+  font-weight: 650;
+}
+
+.yearly-archive-toast-dismiss {
+  border: 0;
+  background: transparent;
+  color: #166534;
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 2px 6px;
+}
+
+.yearly-archive-modal {
+  width: min(560px, 100%);
+  margin: auto;
+  overflow: hidden;
+  border-radius: 14px;
+  background: #fff;
+  box-shadow: 0 22px 70px rgba(24, 24, 45, 0.28);
+}
+
+.yearly-archive-modal-header {
+  padding: 18px 22px 15px;
+  border-bottom: 1px solid #ececf2;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.yearly-archive-modal-header h2 {
+  margin: 0;
+  color: #222439;
+  font-size: 17px;
+  font-weight: 730;
+}
+
+.yearly-archive-modal-body {
+  padding: 18px 22px;
+  display: grid;
+  gap: 14px;
+}
+
+.yearly-archive-warning-box {
+  padding: 13px 15px;
+  border-radius: 11px;
+  border: 1px solid #f59e0b;
+  background: #fffbeb;
+  color: #78350f;
+}
+
+.yearly-archive-warning-box strong {
+  display: block;
+  font-size: 12.5px;
+  margin-bottom: 5px;
+}
+
+.yearly-archive-warning-box p {
+  margin: 0;
+  font-size: 11.8px;
+  line-height: 1.5;
+  color: #92400e;
+}
+
+.yearly-archive-error {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+}
+
+.yearly-archive-step {
+  padding: 14px 16px;
+  border-radius: 11px;
+  border: 1px solid #e4e6ef;
+  background: #fafbfe;
+  display: grid;
+  gap: 9px;
+}
+
+.yearly-archive-step.step-done {
+  border-color: #86efac;
+  background: #f0fdf4;
+}
+
+.yearly-archive-step.step-locked {
+  opacity: 0.72;
+  background: #f8fafc;
+}
+
+.yearly-archive-step.step-danger {
+  border-color: #fca5a5;
+  background: #fff5f5;
+}
+
+.yearly-archive-step-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.yearly-archive-step-badge {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 5px;
+  background: #e2e8f0;
+  color: #334155;
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.6px;
+}
+
+.yearly-archive-step-status {
+  color: #166534;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.yearly-archive-step-lock {
+  color: #64748b;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.yearly-archive-step p {
+  margin: 0;
+  color: #475569;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.yearly-archive-step1-btn,
+.yearly-archive-delete-btn {
+  width: 100%;
+  min-height: 40px;
+  font-size: 12px;
+}
+
+.yearly-archive-delete-btn {
+  background: #dc2626;
+  border-color: #b91c1c;
+  color: #fff;
+  font-weight: 700;
+}
+
+.yearly-archive-delete-btn:hover:not(:disabled) {
+  background: #b91c1c;
+}
+
+.yearly-archive-modal-footer {
+  padding: 13px 22px;
+  border-top: 1px solid #ececf2;
+  background: #fbfbfd;
+  display: flex;
+  justify-content: flex-end;
+}
+
+@media (max-width: 720px) {
+  .yearly-archive-banner,
+  .yearly-archive-compact {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .yearly-archive-compact-wrap {
+    padding: 0 20px;
+  }
+}

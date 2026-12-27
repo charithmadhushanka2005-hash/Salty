@@ -1,6 +1,6 @@
 import { jsPDF } from 'jspdf'
 import autoTable from 'jspdf-autotable'
-import type { Bill, ShopCategory, StockItem } from '../types'
+import type { Bill, ShopCategory, StockItem, YearlyReportPayload } from '../types'
 import { compareItemCodes } from './itemCode'
 
 export interface PdfColumn {
@@ -686,4 +686,576 @@ export function downloadBillReceiptPdf({
     ],
     closingText: 'Thank you for shopping with us!',
   })
+}
+
+function formatArchivePct(value: number): string {
+  return `${(Number.isFinite(value) ? value : 0).toFixed(2)}%`
+}
+
+function formatArchiveSlTimestamp(isoValue: string): string {
+  const parsed = new Date(isoValue)
+  if (!Number.isFinite(parsed.getTime())) return isoValue || '—'
+  return `${parsed.toLocaleString('en-LK', {
+    timeZone: 'Asia/Colombo',
+    year: 'numeric',
+    month: 'short',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  })} (UTC+05:30)`
+}
+
+export function downloadYearlyArchivePdf(payload: YearlyReportPayload): void {
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' })
+  const pageWidth = doc.internal.pageSize.getWidth()
+  const pageHeight = doc.internal.pageSize.getHeight()
+  const contentWidth = pageWidth - MARGIN * 2
+
+  const {
+    meta,
+    executive_summary: exec,
+    payment_breakdown: pay,
+    monthly_breakdown: monthly,
+    day_of_week_pattern: dow,
+    category_breakdown: categories,
+    product_breakdown: products,
+    worker_breakdown: workers,
+    returns_summary: returnsInfo,
+    stock_snapshot: stockSnap,
+  } = payload
+
+  const reportYear = meta.report_year
+  const shopDisplay = meta.shop_name?.trim() || 'Salty POS'
+  const ownerDisplay = meta.owner_name?.trim() || '—'
+  const billRangeDisplay =
+    meta.bill_number_from && meta.bill_number_to
+      ? `${meta.bill_number_from} – ${meta.bill_number_to}`
+      : meta.bill_number_from || meta.bill_number_to || '—'
+
+  let cursorY = MARGIN
+
+  const ensureSpace = (neededMm: number) => {
+    if (cursorY + neededMm > pageHeight - 19) {
+      doc.addPage()
+      cursorY = MARGIN
+    }
+  }
+
+  const drawSectionHeader = (
+    sectionNumber: number,
+    title: string,
+    rightText = '',
+    minContentMm = 24,
+  ) => {
+    ensureSpace(11 + minContentMm)
+    drawInventorySectionBar(
+      doc,
+      `${sectionNumber}. ${title}`,
+      rightText,
+      pageWidth,
+      cursorY,
+    )
+    cursorY += 11
+  }
+
+  const drawCardGrid = (cards: PdfSummaryCard[], columns: number, cardHeight = 18) => {
+    const colCount = Math.min(Math.max(1, columns), cards.length)
+    const rowsCount = Math.ceil(cards.length / colCount)
+    const gap = 3
+    ensureSpace(rowsCount * (cardHeight + gap) + 2)
+    const cardWidth = (contentWidth - gap * (colCount - 1)) / colCount
+    for (let index = 0; index < cards.length; index += 1) {
+      const r = Math.floor(index / colCount)
+      const c = index % colCount
+      const x = MARGIN + c * (cardWidth + gap)
+      const y = cursorY + r * (cardHeight + gap)
+      const card = cards[index]
+      doc.setFillColor(...SLATE)
+      doc.setDrawColor(...BORDER)
+      doc.setLineWidth(0.22)
+      doc.roundedRect(x, y, cardWidth, cardHeight, 1.8, 1.8, 'FD')
+      doc.setTextColor(71, 85, 105)
+      doc.setFont('helvetica', 'normal')
+      doc.setFontSize(6.8)
+      doc.text(card.label, x + 2.8, y + 5.3, { maxWidth: cardWidth - 5.6 })
+      doc.setTextColor(...NAVY)
+      doc.setFont('helvetica', 'bold')
+      doc.setFontSize(8.8)
+      doc.text(card.value, x + 2.8, y + 12.5, { maxWidth: cardWidth - 5.6 })
+    }
+    cursorY += rowsCount * (cardHeight + gap) + 3
+  }
+
+  const runTable = (
+    head: string[],
+    body: Array<Array<string | number>>,
+    columnStyles: Record<number, { halign?: 'left' | 'center' | 'right'; cellWidth?: number | 'auto' }>,
+    fontSize = 7,
+  ) => {
+    let finalY = cursorY + 8
+    autoTable(doc, {
+      head: [head],
+      body,
+      startY: cursorY,
+      margin: { left: MARGIN, right: MARGIN, top: MARGIN, bottom: 17 },
+      theme: 'grid',
+      showHead: 'everyPage',
+      headStyles: {
+        fillColor: NAVY,
+        textColor: [255, 255, 255],
+        fontStyle: 'bold',
+        lineColor: BORDER,
+        lineWidth: 0.2,
+      },
+      alternateRowStyles: { fillColor: SLATE },
+      styles: {
+        font: 'helvetica',
+        fontSize,
+        cellPadding: 1.8,
+        lineColor: BORDER,
+        lineWidth: 0.15,
+        overflow: 'linebreak',
+      },
+      columnStyles,
+      didDrawPage: ({ cursor }) => {
+        if (cursor) finalY = cursor.y
+      },
+    })
+    cursorY = finalY + 7
+  }
+
+  // 1. Cover / Header + Archive Metadata
+  doc.setFillColor(...NAVY)
+  doc.roundedRect(MARGIN, cursorY, contentWidth, 28, 2.5, 2.5, 'F')
+  doc.setFillColor(245, 158, 11)
+  doc.rect(MARGIN, cursorY, 3, 28, 'F')
+
+  doc.setTextColor(255, 255, 255)
+  doc.setFont('helvetica', 'bold')
+  doc.setFontSize(16)
+  doc.text(shopDisplay, MARGIN + 8, cursorY + 10, { maxWidth: contentWidth - 14 })
+
+  doc.setFont('helvetica', 'bold')
+  doc.setFontSize(11)
+  doc.setTextColor(253, 224, 71)
+  doc.text(
+    `${reportYear} Full Year Financial & Operations Report (Final Archive)`,
+    MARGIN + 8,
+    cursorY + 17.5,
+    { maxWidth: contentWidth - 14 },
+  )
+
+  doc.setFont('helvetica', 'normal')
+  doc.setFontSize(8)
+  doc.setTextColor(203, 213, 225)
+  doc.text(
+    `Owner: ${ownerDisplay}   |   Period: Jan 01 – Dec 31, ${reportYear}   |   Generated: ${formatArchiveSlTimestamp(meta.generated_at)}`,
+    MARGIN + 8,
+    cursorY + 23.8,
+    { maxWidth: contentWidth - 14 },
+  )
+  cursorY += 32
+
+  drawSectionHeader(
+    1,
+    'Archive Metadata & Scope',
+    `Jan 01 – Dec 31, ${reportYear}`,
+    22,
+  )
+  drawCardGrid(
+    [
+      { label: 'Shop & Owner', value: `${shopDisplay} (${ownerDisplay})` },
+      { label: 'Calendar Year (SL)', value: `Jan 01 – Dec 31, ${reportYear}` },
+      { label: 'Archived Bill Range', value: billRangeDisplay },
+      { label: 'Total Archived Bills', value: `${meta.total_archived_bills} bills` },
+    ],
+    4,
+    18.5,
+  )
+
+  // 2. Executive Financial & Operations KPIs
+  drawSectionHeader(
+    2,
+    'Executive Financial & Operations KPIs',
+    'Net of returns & card fees',
+    62,
+  )
+  drawCardGrid(
+    [
+      { label: 'Gross Income', value: formatPdfMoney(exec.gross_income) },
+      { label: 'Net COGS', value: formatPdfMoney(exec.net_cogs) },
+      { label: 'Card Commission', value: formatPdfMoney(exec.card_commission) },
+      { label: 'Net Profit', value: formatPdfMoney(exec.net_profit) },
+      { label: 'Net Profit Margin', value: formatArchivePct(exec.profit_margin_pct) },
+      { label: 'Avg. Bill Value', value: formatPdfMoney(exec.avg_bill_value) },
+      { label: 'Total Bills', value: String(exec.total_bills) },
+      { label: 'Regular / Exchange Bills', value: `${exec.regular_bills} / ${exec.exchange_bills}` },
+      { label: 'Net Units Sold', value: `${exec.net_units_sold} pcs` },
+      { label: 'Returned Units', value: `${exec.returned_units} pcs` },
+      { label: 'Unused Exchange Credit', value: formatPdfMoney(exec.unused_exchange_credit) },
+      { label: 'Archive Generated (SL)', value: formatArchiveSlTimestamp(meta.generated_at) },
+    ],
+    4,
+    18.5,
+  )
+
+  // 3. Payment Method & Card Commission Breakdown
+  drawSectionHeader(
+    3,
+    'Payment Method & Card Commission Breakdown',
+    `Avg. Card Rate: ${formatArchivePct(pay.avg_card_commission_rate_pct)}`,
+  )
+  runTable(
+    [
+      'Payment Channel',
+      'Bills',
+      'Gross Collected (LKR)',
+      'Commission Deducted (LKR)',
+      'Avg. Comm. Rate',
+      'Net Shop Payout (LKR)',
+    ],
+    [
+      [
+        'Cash Payments',
+        pay.cash_bills,
+        formatPdfMoney(pay.cash_total),
+        formatPdfMoney(0),
+        '0.00%',
+        formatPdfMoney(pay.cash_total),
+      ],
+      [
+        'Bank Card Payments (incl. extra paid on exchanges)',
+        pay.card_bills,
+        formatPdfMoney(pay.card_gross_total),
+        formatPdfMoney(pay.card_commission_deducted),
+        formatArchivePct(pay.avg_card_commission_rate_pct),
+        formatPdfMoney(pay.card_net_total),
+      ],
+      [
+        'Zero-Pay Exchanges (covered by return credit)',
+        pay.zero_pay_exchange_bills,
+        formatPdfMoney(0),
+        formatPdfMoney(0),
+        '0.00%',
+        formatPdfMoney(0),
+      ],
+    ],
+    {
+      0: { cellWidth: 62 },
+      1: { halign: 'right', cellWidth: 16 },
+      2: { halign: 'right', cellWidth: 28 },
+      3: { halign: 'right', cellWidth: 28 },
+      4: { halign: 'right', cellWidth: 20 },
+      5: { halign: 'right', cellWidth: 28 },
+    },
+    7.2,
+  )
+
+  // 4. Monthly Performance Table (Jan-Dec + Best/Slowest Month)
+  const bestM = monthly.best_month
+  const slowM = monthly.slowest_month
+  drawSectionHeader(
+    4,
+    `Monthly Performance (Jan – Dec ${reportYear})`,
+    `Best: ${bestM.month_name} • Slowest: ${slowM.month_name}`,
+    36,
+  )
+  drawCardGrid(
+    [
+      {
+        label: `Best Month — ${bestM.month_name}`,
+        value: `${formatPdfMoney(bestM.gross_income)} (Profit: ${formatPdfMoney(bestM.net_profit)} • ${bestM.bills} bills)`,
+      },
+      {
+        label: `Slowest Month — ${slowM.month_name}`,
+        value: `${formatPdfMoney(slowM.gross_income)} (Profit: ${formatPdfMoney(slowM.net_profit)} • ${slowM.bills} bills)`,
+      },
+    ],
+    2,
+    15.5,
+  )
+  runTable(
+    [
+      'Month',
+      'Bills (Reg/Ex)',
+      'Net Qty',
+      'Ret.',
+      'Gross Income',
+      'Net COGS',
+      'Card Comm.',
+      'Net Profit',
+      'Margin',
+    ],
+    monthly.months.map((m) => [
+      m.month_name,
+      `${m.bills} (${m.regular_bills}/${m.exchange_bills})`,
+      m.net_units,
+      m.returned_units,
+      formatPdfMoney(m.gross_income),
+      formatPdfMoney(m.net_cogs),
+      formatPdfMoney(m.card_commission),
+      formatPdfMoney(m.net_profit),
+      formatArchivePct(m.profit_margin_pct),
+    ]),
+    {
+      0: { cellWidth: 22 },
+      1: { halign: 'right', cellWidth: 21 },
+      2: { halign: 'right', cellWidth: 14 },
+      3: { halign: 'right', cellWidth: 11 },
+      4: { halign: 'right', cellWidth: 26 },
+      5: { halign: 'right', cellWidth: 25 },
+      6: { halign: 'right', cellWidth: 22 },
+      7: { halign: 'right', cellWidth: 26 },
+      8: { halign: 'right', cellWidth: 15 },
+    },
+    6.7,
+  )
+
+  // 5. Day-of-Week Selling Pattern Table (Mon-Sun)
+  drawSectionHeader(5, 'Day-of-Week Selling Pattern (Monday – Sunday)')
+  runTable(
+    ['Day of Week', 'Bills Issued', 'Net Units Sold', 'Gross Income (LKR)', 'Net Profit (LKR)'],
+    dow.map((d) => [
+      d.day,
+      d.bills,
+      d.net_units,
+      formatPdfMoney(d.gross_income),
+      formatPdfMoney(d.net_profit),
+    ]),
+    {
+      0: { cellWidth: 42 },
+      1: { halign: 'right', cellWidth: 28 },
+      2: { halign: 'right', cellWidth: 28 },
+      3: { halign: 'right', cellWidth: 42 },
+      4: { halign: 'right', cellWidth: 42 },
+    },
+    7.2,
+  )
+
+  // 6. Category Performance Table (net of returns)
+  drawSectionHeader(
+    6,
+    'Category Performance (Net of Returns)',
+    `${categories.length} active categories`,
+  )
+  runTable(
+    [
+      'Category',
+      'Net Qty',
+      'Revenue Share',
+      'Net Revenue (LKR)',
+      'Net COGS (LKR)',
+      'Net Profit (LKR)',
+      'Margin',
+    ],
+    categories.length > 0
+      ? categories.map((cat) => [
+          cat.category,
+          cat.net_qty,
+          formatArchivePct(cat.share_pct),
+          formatPdfMoney(cat.revenue),
+          formatPdfMoney(cat.cogs),
+          formatPdfMoney(cat.profit),
+          formatArchivePct(cat.margin_pct),
+        ])
+      : [['No category sales recorded in this year.', '0', '0.00%', formatPdfMoney(0), formatPdfMoney(0), formatPdfMoney(0), '0.00%']],
+    {
+      0: { cellWidth: 38 },
+      1: { halign: 'right', cellWidth: 16 },
+      2: { halign: 'right', cellWidth: 22 },
+      3: { halign: 'right', cellWidth: 30 },
+      4: { halign: 'right', cellWidth: 28 },
+      5: { halign: 'right', cellWidth: 30 },
+      6: { halign: 'right', cellWidth: 18 },
+    },
+    7,
+  )
+
+  // 7. Product Performance Table (net of returns, ranked)
+  drawSectionHeader(
+    7,
+    'Product Performance (Net of Returns, Ranked Best-Selling First)',
+    `${products.length} products`,
+  )
+  runTable(
+    [
+      '#',
+      'Code',
+      'Product Name',
+      'Category',
+      'Sold',
+      'Ret.',
+      'Net',
+      'Net Revenue',
+      'Net COGS',
+      'Net Profit',
+      'Margin',
+    ],
+    products.length > 0
+      ? products.map((prod, idx) => [
+          String(idx + 1).padStart(2, '0'),
+          prod.item_code,
+          prod.item_name,
+          prod.category,
+          prod.sold_qty,
+          prod.returned_qty,
+          prod.net_qty,
+          formatPdfMoney(prod.revenue),
+          formatPdfMoney(prod.cogs),
+          formatPdfMoney(prod.profit),
+          formatArchivePct(prod.margin_pct),
+        ])
+      : [['—', '—', 'No product activity recorded in this year.', '—', 0, 0, 0, formatPdfMoney(0), formatPdfMoney(0), formatPdfMoney(0), '0.00%']],
+    {
+      0: { halign: 'center', cellWidth: 8 },
+      1: { cellWidth: 15 },
+      2: { cellWidth: 34 },
+      3: { cellWidth: 20 },
+      4: { halign: 'right', cellWidth: 10 },
+      5: { halign: 'right', cellWidth: 10 },
+      6: { halign: 'right', cellWidth: 10 },
+      7: { halign: 'right', cellWidth: 21 },
+      8: { halign: 'right', cellWidth: 20 },
+      9: { halign: 'right', cellWidth: 21 },
+      10: { halign: 'right', cellWidth: 13 },
+    },
+    6.4,
+  )
+
+  // 8. Worker Performance Table (net of returns, original seller)
+  drawSectionHeader(
+    8,
+    'Worker Performance (Net of Returns — Credited/Debited to Original Seller)',
+    `${workers.length} workers`,
+  )
+  runTable(
+    [
+      'Worker Name',
+      'Bills Handled',
+      'Net Units',
+      'Income Share',
+      'Net Revenue (LKR)',
+      'Net COGS (LKR)',
+      'Net Profit (LKR)',
+    ],
+    workers.length > 0
+      ? workers.map((w) => [
+          w.worker_name,
+          w.bills_handled,
+          w.net_units,
+          formatArchivePct(w.share_pct),
+          formatPdfMoney(w.revenue),
+          formatPdfMoney(w.cogs),
+          formatPdfMoney(w.profit),
+        ])
+      : [['No worker sales recorded in this year.', 0, 0, '0.00%', formatPdfMoney(0), formatPdfMoney(0), formatPdfMoney(0)]],
+    {
+      0: { cellWidth: 40 },
+      1: { halign: 'right', cellWidth: 20 },
+      2: { halign: 'right', cellWidth: 18 },
+      3: { halign: 'right', cellWidth: 20 },
+      4: { halign: 'right', cellWidth: 28 },
+      5: { halign: 'right', cellWidth: 28 },
+      6: { halign: 'right', cellWidth: 28 },
+    },
+    7,
+  )
+
+  // 9. Returns & Exchanges Summary + Top Returned Products
+  drawSectionHeader(
+    9,
+    'Returns & Exchanges Summary (10-Day Exchange Policy — No Cash Refunds)',
+    `${returnsInfo.exchange_count} exchanges`,
+    48,
+  )
+  drawCardGrid(
+    [
+      { label: 'Exchange Bills', value: String(returnsInfo.exchange_count) },
+      { label: 'Returned Units', value: `${returnsInfo.returned_units} pcs` },
+      { label: 'Total Return Credit', value: formatPdfMoney(returnsInfo.return_credit_total) },
+      { label: 'Replacement Items Total', value: formatPdfMoney(returnsInfo.new_items_total) },
+      { label: 'Extra Paid by Customers', value: formatPdfMoney(returnsInfo.extra_paid_total) },
+      { label: 'Unused Credit (Not Refunded)', value: formatPdfMoney(returnsInfo.unused_credit_total) },
+    ],
+    3,
+    15.5,
+  )
+  runTable(
+    ['Code', 'Top Returned Product', 'Category', 'Returned Qty', 'Return Credit Value (LKR)'],
+    returnsInfo.top_returned_products.length > 0
+      ? returnsInfo.top_returned_products.map((rp) => [
+          rp.item_code,
+          rp.item_name,
+          rp.category,
+          rp.returned_qty,
+          formatPdfMoney(rp.return_credit),
+        ])
+      : [['—', 'No items were returned during this calendar year.', '—', 0, formatPdfMoney(0)]],
+    {
+      0: { cellWidth: 22 },
+      1: { cellWidth: 68 },
+      2: { cellWidth: 32 },
+      3: { halign: 'right', cellWidth: 24 },
+      4: { halign: 'right', cellWidth: 36 },
+    },
+    7,
+  )
+
+  // 10. Year-End Stock Snapshot (by category & overall cost value)
+  drawSectionHeader(
+    10,
+    'Year-End Stock Snapshot (At Rollover — Valued at Buying Cost)',
+    `${stockSnap.total_skus} SKUs • ${stockSnap.total_units} units`,
+    36,
+  )
+  drawCardGrid(
+    [
+      { label: 'Total Item Types (SKUs)', value: String(stockSnap.total_skus) },
+      { label: 'Total Units on Hand', value: `${stockSnap.total_units} pcs` },
+      { label: 'Out-of-Stock SKUs', value: String(stockSnap.out_of_stock_count) },
+      { label: 'Total Inventory Cost Value', value: formatPdfMoney(stockSnap.total_inventory_cost) },
+    ],
+    4,
+    15.5,
+  )
+  runTable(
+    [
+      'Category',
+      'SKUs',
+      'Units in Stock',
+      'Out-of-Stock SKUs',
+      'Inventory Cost Value (LKR)',
+    ],
+    stockSnap.by_category.length > 0
+      ? stockSnap.by_category.map((sc) => [
+          sc.category,
+          sc.skus,
+          sc.units,
+          sc.out_of_stock_count,
+          formatPdfMoney(sc.inventory_cost),
+        ])
+      : [['No stock items recorded at rollover time.', 0, 0, 0, formatPdfMoney(0)]],
+    {
+      0: { cellWidth: 56 },
+      1: { halign: 'right', cellWidth: 24 },
+      2: { halign: 'right', cellWidth: 30 },
+      3: { halign: 'right', cellWidth: 30 },
+      4: { halign: 'right', cellWidth: 42 },
+    },
+    7,
+  )
+
+  ensureSpace(14)
+  doc.setTextColor(100, 116, 139)
+  doc.setFont('helvetica', 'italic')
+  doc.setFontSize(8)
+  doc.text(
+    `Official ${reportYear} Year-End Financial Archive for ${shopDisplay}. Individual ${reportYear} bills are purged after the 10-day return window.`,
+    pageWidth / 2,
+    cursorY + 4,
+    { maxWidth: contentWidth, align: 'center' },
+  )
+
+  drawBrandedFooters(doc)
+  doc.save(`${safePdfFilename(`${shopDisplay}-${reportYear}-Full-Year-Report`)}.pdf`)
 }

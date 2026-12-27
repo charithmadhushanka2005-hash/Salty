@@ -5,6 +5,7 @@ import HostPortalPage from './components/HostPortalPage'
 import SellingPage from './components/SellingPage'
 import StockQuantityPage from './components/StockQuantityPage'
 import WorkersPage from './components/WorkersPage'
+import YearlyReportBanner from './components/YearlyReportBanner'
 import type {
   AuthResponse,
   AuthUser,
@@ -445,6 +446,12 @@ function App() {
               />
             ) : (
               <>
+                {page !== 'Dashboard' && (
+                  <YearlyReportBanner
+                    variant="compact"
+                    onGoToDashboard={() => setPage('Dashboard')}
+                  />
+                )}
                 {page === 'Selling Page' && (
                   <SellingPage
                     key={currentUser.id}

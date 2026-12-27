@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
 import * as api from '../api'
 import BillReceipt from './BillReceipt'
+import YearlyReportBanner from './YearlyReportBanner'
 import type { Bill, ShopCategory, StockItem, Worker } from '../types'
 import {
   billItemCommissions,
@@ -996,6 +997,8 @@ export default function DashboardPage({
         </div>
       </div>
       {backupMessage && <p className="status-message" role="status">{backupMessage}</p>}
+
+      <YearlyReportBanner />
 
       <section className="panel period-panel">
         <div className="period-tabs" role="tablist" aria-label="Dashboard time perspective">
