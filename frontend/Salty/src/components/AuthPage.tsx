@@ -24,6 +24,8 @@ export default function AuthPage({
   const [ownerName, setOwnerName] = useState('')
   const [phoneNumber, setPhoneNumber] = useState('')
   const [password, setPassword] = useState('')
+  const [ownerSudoPassword, setOwnerSudoPassword] = useState('')
+  const [confirmOwnerSudoPassword, setConfirmOwnerSudoPassword] = useState('')
   const [error, setError] = useState('')
   const [submitting, setSubmitting] = useState(false)
 
@@ -53,6 +55,18 @@ export default function AuthPage({
         setError('Password must be at least 4 characters long.')
         return
       }
+      if (ownerSudoPassword.trim().length < 6) {
+        setError('Owner sudo password must be at least 6 characters long.')
+        return
+      }
+      if (ownerSudoPassword !== confirmOwnerSudoPassword) {
+        setError('Owner sudo passwords do not match.')
+        return
+      }
+      if (ownerSudoPassword === password || ownerSudoPassword.trim() === password.trim()) {
+        setError('Owner sudo password must be different from your normal account password.')
+        return
+      }
     }
 
     setSubmitting(true)
@@ -67,8 +81,11 @@ export default function AuthPage({
           owner_name: ownerName.trim(),
           phone_number: trimmedPhone,
           password,
+          owner_sudo_password: ownerSudoPassword,
         })
       api.saveAuthSession(auth)
+      setOwnerSudoPassword('')
+      setConfirmOwnerSudoPassword('')
       onAuthenticated(auth)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Authentication failed. Please try again.')
@@ -199,6 +216,34 @@ export default function AuthPage({
               required
             />
           </label>
+
+          {tab === 'register' && (
+            <>
+              <label className="auth-field">
+                <span>Owner Sudo Password</span>
+                <input
+                  type="password"
+                  value={ownerSudoPassword}
+                  onChange={(event) => setOwnerSudoPassword(event.target.value)}
+                  placeholder="Create an owner sudo password (min 6 chars)"
+                  autoComplete="new-password"
+                  required
+                />
+                <small className="auth-field-hint">Separate password used to lock Owner Page settings</small>
+              </label>
+              <label className="auth-field">
+                <span>Confirm Owner Sudo Password</span>
+                <input
+                  type="password"
+                  value={confirmOwnerSudoPassword}
+                  onChange={(event) => setConfirmOwnerSudoPassword(event.target.value)}
+                  placeholder="Re-enter the owner sudo password"
+                  autoComplete="new-password"
+                  required
+                />
+              </label>
+            </>
+          )}
 
           {error && <p className="form-error auth-error" role="alert">{error}</p>}
 

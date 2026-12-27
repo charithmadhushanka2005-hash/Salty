@@ -5,6 +5,7 @@ import { compareItemCodes, normalizeItemCode } from '../utils/itemCode'
 
 interface StockQuantityPageProps {
   shopName: string
+  brandLogoDataUrl: string | null
   ownerName: string
   shopPhoneNumber: string
   items: StockItem[]
@@ -22,6 +23,7 @@ function localDateKey(date: Date) {
 
 export default function StockQuantityPage({
   shopName,
+  brandLogoDataUrl,
   ownerName,
   shopPhoneNumber,
   items,
@@ -131,6 +133,7 @@ export default function StockQuantityPage({
       const { generateStockInventoryPdf } = await import('../utils/pdfExport')
       generateStockInventoryPdf({
         shopName,
+        brandLogoDataUrl,
         ownerName,
         shopPhoneNumber,
         filename: `${shopName}-Stock-Inventory-${localDateKey(new Date())}`,

@@ -14,6 +14,7 @@ import { normalizeItemCode } from '../utils/itemCode'
 
 interface SellingPageProps {
   shopName: string
+  brandLogoDataUrl: string | null
   ownerName: string
   shopPhoneNumber: string
   cardCommissionRate: number
@@ -144,6 +145,7 @@ function createHistoryDays(todayKey: string, bills: Bill[]): HistoryDay[] {
 
 export default function SellingPage({
   shopName,
+  brandLogoDataUrl,
   ownerName,
   shopPhoneNumber,
   cardCommissionRate,
@@ -787,6 +789,7 @@ export default function SellingPage({
       )
       generateBrandedPdf({
         shopName,
+        brandLogoDataUrl,
         ownerName,
         shopPhoneNumber,
         reportTitle: `Sales History - ${selectedHistoryDay.key}`,
@@ -847,7 +850,7 @@ export default function SellingPage({
   async function handleDownloadBillPdf(bill: Bill) {
     try {
       const { downloadBillReceiptPdf } = await import('../utils/pdfExport')
-      downloadBillReceiptPdf({ shopName, ownerName, shopPhoneNumber, bill })
+      downloadBillReceiptPdf({ shopName, brandLogoDataUrl, ownerName, shopPhoneNumber, bill })
       setReportError('')
     } catch (error) {
       setReportError(error instanceof Error ? error.message : 'Could not generate the bill PDF.')
@@ -1752,6 +1755,7 @@ export default function SellingPage({
           <BillReceipt
             bill={receipt}
             shopName={shopName}
+            brandLogoDataUrl={brandLogoDataUrl}
             ownerName={ownerName}
             shopPhoneNumber={shopPhoneNumber}
             title="Bill receipt"

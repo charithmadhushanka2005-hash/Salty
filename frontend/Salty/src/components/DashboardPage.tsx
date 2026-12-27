@@ -20,6 +20,7 @@ type Perspective = 'daily' | 'monthly' | 'yearly'
 
 interface DashboardPageProps {
   shopName: string
+  brandLogoDataUrl: string | null
   ownerName: string
   shopPhoneNumber: string
   cardCommissionRate: number
@@ -310,6 +311,7 @@ function SalesChart({ points, perspective }: { points: ChartPoint[]; perspective
 
 export default function DashboardPage({
   shopName,
+  brandLogoDataUrl,
   ownerName,
   shopPhoneNumber,
   cardCommissionRate,
@@ -611,6 +613,7 @@ export default function DashboardPage({
         })
       generateBrandedPdf({
         shopName,
+        brandLogoDataUrl,
         ownerName,
         shopPhoneNumber,
         reportTitle: `${periodName} Financial Report - ${selectedPeriodLabel}`,
@@ -752,6 +755,7 @@ export default function DashboardPage({
       }
       generateBrandedPdf({
         shopName,
+        brandLogoDataUrl,
         ownerName,
         shopPhoneNumber,
         reportTitle: `Complete Store Records (${activeSLYear})`,
@@ -998,7 +1002,7 @@ export default function DashboardPage({
       </div>
       {backupMessage && <p className="status-message" role="status">{backupMessage}</p>}
 
-      <YearlyReportBanner />
+      <YearlyReportBanner brandLogoDataUrl={brandLogoDataUrl} />
 
       <section className="panel period-panel">
         <div className="period-tabs" role="tablist" aria-label="Dashboard time perspective">
@@ -1356,6 +1360,7 @@ export default function DashboardPage({
         <BillReceipt
           bill={selectedBill}
           shopName={shopName}
+          brandLogoDataUrl={brandLogoDataUrl}
           ownerName={ownerName}
           shopPhoneNumber={shopPhoneNumber}
           title="Bill receipt"

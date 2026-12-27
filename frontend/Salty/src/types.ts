@@ -123,6 +123,12 @@ export interface AuthUser {
   phone_number: string
   role: UserRole | string
   card_commission_rate: number
+  brand_logo_data_url?: string | null
+}
+
+export interface OwnerVerifySudoResponse {
+  owner_token: string
+  expires_in_seconds: number
 }
 
 export interface AuthResponse {

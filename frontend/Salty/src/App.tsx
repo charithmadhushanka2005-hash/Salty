@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import AuthPage from './components/AuthPage'
 import DashboardPage from './components/DashboardPage'
 import HostPortalPage from './components/HostPortalPage'
+import OwnerPage from './components/OwnerPage'
 import SellingPage from './components/SellingPage'
 import StockQuantityPage from './components/StockQuantityPage'
 import WorkersPage from './components/WorkersPage'
@@ -18,7 +19,7 @@ import type {
 import * as api from './api'
 import './App.css'
 
-type Page = 'Dashboard' | 'Selling Page' | 'Stock Quantity' | 'Workers Information'
+type Page = 'Dashboard' | 'Selling Page' | 'Stock Quantity' | 'Workers Information' | 'Owner'
 
 const currentYear = new Date().getFullYear()
 
@@ -56,6 +57,15 @@ function App() {
     setLoading(false)
     setRetryCount(0)
     setSyncing(false)
+  }, [])
+
+  const handleLogoChanged = useCallback((brandLogoDataUrl: string | null) => {
+    setCurrentUser((user) => {
+      if (!user) return user
+      const updatedUser = { ...user, brand_logo_data_url: brandLogoDataUrl }
+      api.updateStoredAuthUser(updatedUser)
+      return updatedUser
+    })
   }, [])
 
   useEffect(() => api.subscribeConnectionStatus(setConnectionStatus), [])
@@ -339,8 +349,16 @@ function App() {
   }
 
   const isHost = currentUser.role === 'host'
+  const isOwner = currentUser.role === 'owner'
   const brandTitle = isHost ? 'Salty Host Portal' : currentUser.shop_name
   const brandSubtitle = isHost ? 'PLATFORM ADMINISTRATION' : 'RETAIL MANAGER'
+  const navigationPages: Page[] = [
+    'Dashboard',
+    'Selling Page',
+    'Stock Quantity',
+    'Workers Information',
+    ...(isOwner ? ['Owner' as const] : []),
+  ]
 
   return (
     <div className="app-shell">
@@ -361,7 +379,7 @@ function App() {
         </a>
         {!isHost && (
           <nav className="main-nav" aria-label="Main navigation">
-            {(['Dashboard', 'Selling Page', 'Stock Quantity', 'Workers Information'] as Page[]).map((entry) => (
+            {navigationPages.map((entry) => (
               <button
                 key={entry}
                 type="button"
@@ -372,6 +390,7 @@ function App() {
                 {entry === 'Selling Page' && <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h2l2.2 11.1a2 2 0 0 0 2 1.6h8.6a2 2 0 0 0 1.9-1.4L22 9H6M10 20h.01M18 20h.01" /></svg>}
                 {entry === 'Stock Quantity' && <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 9 5-9 5-9-5 9-5zm-9 9 9 5 9-5m-18 5 9 5 9-5" /></svg>}
                 {entry === 'Workers Information' && <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3" /><path d="M3 20v-1a6 6 0 0 1 12 0v1m2-15a3 3 0 0 1 0 6m1 3a5 5 0 0 1 3 5v1" /></svg>}
+                {entry === 'Owner' && <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 5 6v5c0 5 3 8 7 10 4-2 7-5 7-10V6l-7-3z" /><path d="m9 12 2 2 4-4" /></svg>}
                 {entry}
               </button>
             ))}
@@ -446,16 +465,21 @@ function App() {
               />
             ) : (
               <>
-                {page !== 'Dashboard' && (
+                {page !== 'Dashboard' && page !== 'Owner' && (
                   <YearlyReportBanner
                     variant="compact"
                     onGoToDashboard={() => setPage('Dashboard')}
+                    brandLogoDataUrl={currentUser.brand_logo_data_url ?? null}
                   />
+                )}
+                {page === 'Owner' && isOwner && (
+                  <OwnerPage user={currentUser} onLogoChange={handleLogoChanged} />
                 )}
                 {page === 'Selling Page' && (
                   <SellingPage
                     key={currentUser.id}
                     shopName={currentUser.shop_name}
+                    brandLogoDataUrl={currentUser.brand_logo_data_url ?? null}
                     ownerName={currentUser.owner_name}
                     shopPhoneNumber={currentUser.phone_number}
                     cardCommissionRate={currentUser.card_commission_rate ?? 3}
@@ -470,6 +494,7 @@ function App() {
                   <StockQuantityPage
                     key={currentUser.id}
                     shopName={currentUser.shop_name}
+                    brandLogoDataUrl={currentUser.brand_logo_data_url ?? null}
                     ownerName={currentUser.owner_name}
                     shopPhoneNumber={currentUser.phone_number}
                     items={stock}
@@ -482,6 +507,7 @@ function App() {
                   <DashboardPage
                     key={currentUser.id}
                     shopName={currentUser.shop_name}
+                    brandLogoDataUrl={currentUser.brand_logo_data_url ?? null}
                     ownerName={currentUser.owner_name}
                     shopPhoneNumber={currentUser.phone_number}
                     cardCommissionRate={currentUser.card_commission_rate ?? 3}
@@ -501,6 +527,7 @@ function App() {
                   <WorkersPage
                     key={currentUser.id}
                     shopName={currentUser.shop_name}
+                    brandLogoDataUrl={currentUser.brand_logo_data_url ?? null}
                     ownerName={currentUser.owner_name}
                     shopPhoneNumber={currentUser.phone_number}
                     workers={workers}

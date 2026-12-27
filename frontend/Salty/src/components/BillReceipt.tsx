@@ -4,6 +4,7 @@ import type { Bill } from '../types'
 interface BillReceiptProps {
   bill: Bill
   shopName?: string
+  brandLogoDataUrl: string | null
   ownerName: string
   shopPhoneNumber: string
   title: string
@@ -22,6 +23,7 @@ function formatMoney(value: number) {
 export default function BillReceipt({
   bill,
   shopName,
+  brandLogoDataUrl,
   ownerName,
   shopPhoneNumber,
   title,
@@ -36,6 +38,7 @@ export default function BillReceipt({
       const { downloadBillReceiptPdf } = await import('../utils/pdfExport')
       downloadBillReceiptPdf({
         shopName: receiptBrand,
+        brandLogoDataUrl,
         ownerName,
         shopPhoneNumber,
         bill,

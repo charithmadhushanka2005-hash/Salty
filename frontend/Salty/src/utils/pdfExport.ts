@@ -23,6 +23,7 @@ export interface PdfSummaryCard {
 
 export interface BrandedPdfOptions {
   shopName: string
+  brandLogoDataUrl?: string | null
   ownerName: string
   shopPhoneNumber: string
   reportTitle: string
@@ -37,6 +38,7 @@ export interface BrandedPdfOptions {
 
 export interface ReceiptPdfOptions {
   shopName: string
+  brandLogoDataUrl?: string | null
   ownerName: string
   shopPhoneNumber: string
   bill: Bill
@@ -44,6 +46,7 @@ export interface ReceiptPdfOptions {
 
 export interface StockInventoryPdfOptions {
   shopName: string
+  brandLogoDataUrl?: string | null
   ownerName: string
   shopPhoneNumber: string
   filename: string
@@ -55,6 +58,53 @@ const NAVY: [number, number, number] = [15, 23, 42]
 const SLATE: [number, number, number] = [248, 250, 252]
 const BORDER: [number, number, number] = [203, 213, 225]
 const MARGIN = 14
+
+export function drawBrandLogo(
+  doc: jsPDF,
+  shopName: string,
+  brandLogoDataUrl: string | null | undefined,
+  x: number,
+  y: number,
+  size: number,
+): void {
+  const fallback = () => {
+    doc.setFillColor(37, 99, 235)
+    doc.roundedRect(x, y, size, size, size * 0.24, size * 0.24, 'F')
+    doc.setTextColor(255, 255, 255)
+    doc.setFont('helvetica', 'bold')
+    doc.setFontSize(size * 0.8)
+    doc.text((shopName.trim().slice(0, 1) || 'S').toUpperCase(), x + size / 2, y + size * 0.69, {
+      align: 'center',
+    })
+  }
+
+  if (!brandLogoDataUrl || !/^data:image\/(png|jpeg);base64,/i.test(brandLogoDataUrl)) {
+    fallback()
+    return
+  }
+
+  try {
+    const format = /^data:image\/png/i.test(brandLogoDataUrl) ? 'PNG' : 'JPEG'
+    const image = doc.getImageProperties(brandLogoDataUrl)
+    if (image.width <= 0 || image.height <= 0) {
+      fallback()
+      return
+    }
+    const scale = Math.min(size / image.width, size / image.height)
+    const width = image.width * scale
+    const height = image.height * scale
+    doc.addImage(
+      brandLogoDataUrl,
+      format,
+      x + (size - width) / 2,
+      y + (size - height) / 2,
+      width,
+      height,
+    )
+  } catch {
+    fallback()
+  }
+}
 
 interface StockCategoryGroup {
   name: string
@@ -71,7 +121,7 @@ function categoryDisplayName(value: string, categories: ShopCategory[] = []): st
 
 function drawBrandedHeader(
   doc: jsPDF,
-  options: Pick<BrandedPdfOptions, 'shopName' | 'ownerName' | 'shopPhoneNumber' | 'reportTitle'>,
+  options: Pick<BrandedPdfOptions, 'shopName' | 'brandLogoDataUrl' | 'ownerName' | 'shopPhoneNumber' | 'reportTitle'>,
   pageWidth: number,
 ): void {
   const generatedAt = new Date().toLocaleString('en-LK', {
@@ -82,10 +132,13 @@ function drawBrandedHeader(
     minute: '2-digit',
   })
 
+  drawBrandLogo(doc, options.shopName || 'Salty POS', options.brandLogoDataUrl, MARGIN, 8, 12)
   doc.setTextColor(...NAVY)
   doc.setFont('helvetica', 'bold')
   doc.setFontSize(18)
-  doc.text(options.shopName || 'Salty POS', MARGIN, 17, { maxWidth: pageWidth - MARGIN * 2 })
+  doc.text(options.shopName || 'Salty POS', MARGIN + 16, 17, {
+    maxWidth: pageWidth - MARGIN * 2 - 16,
+  })
 
   doc.setFont('helvetica', 'normal')
   doc.setFontSize(9)
@@ -566,6 +619,7 @@ export function generateStockInventoryPdf(options: StockInventoryPdfOptions): vo
 
 export function downloadBillReceiptPdf({
   shopName,
+  brandLogoDataUrl,
   ownerName,
   shopPhoneNumber,
   bill,
@@ -590,6 +644,7 @@ export function downloadBillReceiptPdf({
 
     generateBrandedPdf({
       shopName,
+      brandLogoDataUrl,
       ownerName,
       shopPhoneNumber,
       reportTitle: 'Exchange Receipt',
@@ -650,6 +705,7 @@ export function downloadBillReceiptPdf({
 
   generateBrandedPdf({
     shopName,
+    brandLogoDataUrl,
     ownerName,
     shopPhoneNumber,
     reportTitle: 'Customer Receipt',
@@ -705,7 +761,10 @@ function formatArchiveSlTimestamp(isoValue: string): string {
   })} (UTC+05:30)`
 }
 
-export function downloadYearlyArchivePdf(payload: YearlyReportPayload): void {
+export function downloadYearlyArchivePdf(
+  payload: YearlyReportPayload,
+  brandLogoDataUrl?: string | null,
+): void {
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' })
   const pageWidth = doc.internal.pageSize.getWidth()
   const pageHeight = doc.internal.pageSize.getHeight()
@@ -830,19 +889,20 @@ export function downloadYearlyArchivePdf(payload: YearlyReportPayload): void {
   doc.setFillColor(245, 158, 11)
   doc.rect(MARGIN, cursorY, 3, 28, 'F')
 
+  drawBrandLogo(doc, shopDisplay, brandLogoDataUrl, MARGIN + 5, cursorY + 8, 12)
   doc.setTextColor(255, 255, 255)
   doc.setFont('helvetica', 'bold')
   doc.setFontSize(16)
-  doc.text(shopDisplay, MARGIN + 8, cursorY + 10, { maxWidth: contentWidth - 14 })
+  doc.text(shopDisplay, MARGIN + 23, cursorY + 10, { maxWidth: contentWidth - 29 })
 
   doc.setFont('helvetica', 'bold')
   doc.setFontSize(11)
   doc.setTextColor(253, 224, 71)
   doc.text(
     `${reportYear} Full Year Financial & Operations Report (Final Archive)`,
-    MARGIN + 8,
+    MARGIN + 23,
     cursorY + 17.5,
-    { maxWidth: contentWidth - 14 },
+    { maxWidth: contentWidth - 29 },
   )
 
   doc.setFont('helvetica', 'normal')
@@ -850,9 +910,9 @@ export function downloadYearlyArchivePdf(payload: YearlyReportPayload): void {
   doc.setTextColor(203, 213, 225)
   doc.text(
     `Owner: ${ownerDisplay}   |   Period: Jan 01 – Dec 31, ${reportYear}   |   Generated: ${formatArchiveSlTimestamp(meta.generated_at)}`,
-    MARGIN + 8,
+    MARGIN + 23,
     cursorY + 23.8,
-    { maxWidth: contentWidth - 14 },
+    { maxWidth: contentWidth - 29 },
   )
   cursorY += 32
 

@@ -7,6 +7,7 @@ import type {
   Category,
   ExchangeBillCreate,
   HostOverview,
+  OwnerVerifySudoResponse,
   PaymentMethod,
   ReturnLookupResponse,
   ShopCategory,
@@ -80,6 +81,81 @@ export const WAKE_UP_STATUS_MESSAGE =
   'Waking up server (usually takes 30–50 seconds)...'
 export const AUTH_TOKEN_STORAGE_KEY = 'salty_auth_token'
 export const AUTH_USER_STORAGE_KEY = 'salty_auth_user'
+const OWNER_TOKEN_STORAGE_KEY = 'salty_owner_unlock'
+
+export class ApiError extends Error {
+  status: number
+
+  constructor(message: string, status: number) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+  }
+}
+
+export function isOwnerTokenError(error: unknown): boolean {
+  return (
+    error instanceof ApiError &&
+    (error.status === 401 || error.status === 403)
+  )
+}
+
+interface StoredOwnerToken {
+  shopId: number
+  token: string
+  expiresAt: number
+}
+
+export function getStoredOwnerToken(shopId: number): { token: string; expiresAt: number } | null {
+  try {
+    const raw = window.sessionStorage.getItem(OWNER_TOKEN_STORAGE_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Partial<StoredOwnerToken>
+    if (
+      typeof parsed.token !== 'string' ||
+      typeof parsed.expiresAt !== 'number' ||
+      parsed.shopId !== shopId ||
+      parsed.expiresAt <= Date.now()
+    ) {
+      window.sessionStorage.removeItem(OWNER_TOKEN_STORAGE_KEY)
+      return null
+    }
+    return { token: parsed.token, expiresAt: parsed.expiresAt }
+  } catch {
+    return null
+  }
+}
+
+export function saveOwnerToken(shopId: number, token: string, expiresInSeconds: number): number {
+  const expiresAt = Date.now() + Math.max(0, expiresInSeconds - 15) * 1000
+  try {
+    window.sessionStorage.setItem(
+      OWNER_TOKEN_STORAGE_KEY,
+      JSON.stringify({ shopId, token, expiresAt } satisfies StoredOwnerToken),
+    )
+  } catch {
+    // Session storage may be unavailable; the token still lives in React state.
+  }
+  return expiresAt
+}
+
+export function clearOwnerToken(): void {
+  try {
+    window.sessionStorage.removeItem(OWNER_TOKEN_STORAGE_KEY)
+  } catch {
+    // Ignore storage errors in restricted environments.
+  }
+}
+
+export function updateStoredAuthUser(user: AuthUser): void {
+  try {
+    if (window.localStorage.getItem(AUTH_TOKEN_STORAGE_KEY)) {
+      window.localStorage.setItem(AUTH_USER_STORAGE_KEY, JSON.stringify(user))
+    }
+  } catch {
+    // Ignore storage quota errors; in-memory state is already updated.
+  }
+}
 const MAX_BACKUP_BYTES = 10 * 1024 * 1024
 
 const MAX_RETRIES = 5
@@ -184,6 +260,7 @@ export function clearAuthSession(): void {
   } catch {
     // Ignore storage errors in restricted environments.
   }
+  clearOwnerToken()
 }
 
 export function subscribeUnauthorized(listener: UnauthorizedListener): () => void {
@@ -400,6 +477,7 @@ async function fetchApiResponse(path: string, init?: RequestInit): Promise<Respo
       if (
         response.status === 401 &&
         path !== '/auth/login' &&
+        !path.startsWith('/owner/') &&
         (!sessionToken || getStoredAuthToken() === sessionToken)
       ) notifyUnauthorized()
       return response
@@ -420,7 +498,7 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
     const message = Array.isArray(detail)
       ? detail.map((entry) => entry.msg).join(' ')
       : detail
-    throw new Error(message || `Request failed (${response.status}).`)
+    throw new ApiError(message || `Request failed (${response.status}).`, response.status)
   }
   if (response.status === 204) return undefined as T
   return await (response.json() as Promise<T>)
@@ -708,6 +786,7 @@ export async function registerShop(input: {
   owner_name: string
   phone_number: string
   password: string
+  owner_sudo_password: string
 }): Promise<AuthResponse> {
   return apiFetch<AuthResponse>('/auth/register', {
     method: 'POST',
@@ -764,6 +843,48 @@ export async function deleteShopAsHost(shopId: number): Promise<void> {
 
 export async function getHealth(): Promise<HealthStatus> {
   return apiFetch<HealthStatus>('/health')
+}
+
+export async function verifyOwnerSudo(sudoPassword: string): Promise<OwnerVerifySudoResponse> {
+  return apiFetch<OwnerVerifySudoResponse>('/owner/verify-sudo', {
+    method: 'POST',
+    body: JSON.stringify({ sudo_password: sudoPassword }),
+  })
+}
+
+export async function changeOwnerSudo(
+  currentSudoPassword: string,
+  newSudoPassword: string,
+  ownerToken: string,
+): Promise<{ ok: boolean }> {
+  return apiFetch<{ ok: boolean }>('/owner/sudo-password', {
+    method: 'PUT',
+    headers: { 'X-Owner-Token': ownerToken },
+    body: JSON.stringify({
+      current_sudo_password: currentSudoPassword,
+      new_sudo_password: newSudoPassword,
+    }),
+  })
+}
+
+export async function uploadBrandLogo(
+  dataUrl: string,
+  ownerToken: string,
+): Promise<{ brand_logo_data_url: string | null }> {
+  return apiFetch<{ brand_logo_data_url: string | null }>('/owner/logo', {
+    method: 'PUT',
+    headers: { 'X-Owner-Token': ownerToken },
+    body: JSON.stringify({ brand_logo_data_url: dataUrl }),
+  })
+}
+
+export async function resetBrandLogo(
+  ownerToken: string,
+): Promise<{ brand_logo_data_url: string | null }> {
+  return apiFetch<{ brand_logo_data_url: string | null }>('/owner/logo', {
+    method: 'DELETE',
+    headers: { 'X-Owner-Token': ownerToken },
+  })
 }
 
 export async function getYearlyReports(signal?: AbortSignal): Promise<YearlyReportMeta[]> {

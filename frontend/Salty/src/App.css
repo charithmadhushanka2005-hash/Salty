@@ -4183,6 +4183,122 @@ select:focus {
   text-align: left;
 }
 
+.owner-page {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  max-width: 1100px;
+}
+
+.owner-page-heading {
+  align-items: center;
+  margin-bottom: 0;
+}
+
+.owner-unlock {
+  min-height: min(72vh, 680px);
+  display: grid;
+  place-items: center;
+}
+
+.owner-unlock-card {
+  width: min(100%, 420px);
+  padding: 30px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.owner-unlock-card h1,
+.owner-settings-card h2 {
+  margin: 0;
+}
+
+.owner-settings-card {
+  padding: 24px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 20px 28px;
+  align-items: start;
+}
+
+.owner-logo-preview {
+  min-width: 150px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 9px;
+  color: #94a3b8;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.owner-logo-preview img,
+.owner-logo-default {
+  width: 96px;
+  height: 96px;
+  object-fit: contain;
+  border-radius: 16px;
+}
+
+.owner-logo-default {
+  display: grid;
+  place-items: center;
+  color: #fff;
+  background: linear-gradient(145deg, #2563eb, #3b82f6);
+  box-shadow: 0 5px 16px rgba(37, 99, 235, 0.3);
+  font-size: 40px;
+  font-weight: 800;
+}
+
+.owner-logo-form {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: end;
+  justify-content: space-between;
+  gap: 18px;
+}
+
+.owner-logo-form > .auth-field {
+  flex: 1;
+}
+
+.owner-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.owner-password-form {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  align-items: end;
+}
+
+@media (max-width: 700px) {
+  .owner-settings-card {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .owner-logo-preview {
+    justify-self: start;
+  }
+
+  .owner-logo-form {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .owner-password-form {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .owner-unlock-card {
+    padding: 22px;
+  }
+
 .auth-submit {
   width: 100%;
   min-height: 44px;

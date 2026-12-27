@@ -5,6 +5,7 @@ import type { YearlyReportMeta } from '../types'
 interface YearlyReportBannerProps {
   variant?: 'full' | 'compact'
   onGoToDashboard?: () => void
+  brandLogoDataUrl: string | null
 }
 
 function formatMoney(value: number) {
@@ -18,6 +19,7 @@ function formatMoney(value: number) {
 export default function YearlyReportBanner({
   variant = 'full',
   onGoToDashboard,
+  brandLogoDataUrl,
 }: YearlyReportBannerProps) {
   const [reports, setReports] = useState<YearlyReportMeta[]>([])
   const [activeReport, setActiveReport] = useState<YearlyReportMeta | null>(null)
@@ -72,7 +74,7 @@ export default function YearlyReportBanner({
     try {
       const payload = await api.getYearlyReport(activeReport.report_year)
       const { downloadYearlyArchivePdf } = await import('../utils/pdfExport')
-      downloadYearlyArchivePdf(payload)
+      downloadYearlyArchivePdf(payload, brandLogoDataUrl)
       setStep1Downloaded(true)
     } catch (error) {
       setStep1Downloaded(false)

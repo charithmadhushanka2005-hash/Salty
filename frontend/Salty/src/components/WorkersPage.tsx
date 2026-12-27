@@ -9,6 +9,7 @@ import {
 
 interface WorkersPageProps {
   shopName: string
+  brandLogoDataUrl: string | null
   ownerName: string
   shopPhoneNumber: string
   workers: Worker[]
@@ -27,6 +28,7 @@ function formatMoney(value: number) {
 
 export default function WorkersPage({
   shopName,
+  brandLogoDataUrl,
   ownerName,
   shopPhoneNumber,
   workers,
@@ -87,6 +89,7 @@ export default function WorkersPage({
         : undefined
       generateBrandedPdf({
         shopName,
+        brandLogoDataUrl,
         ownerName,
         shopPhoneNumber,
         reportTitle: `Workers Directory (${currentSLYear})`,
