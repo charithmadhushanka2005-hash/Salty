@@ -213,6 +213,7 @@ class ShopRegisterRequest(BaseModel):
     owner_name: str = Field(min_length=1, max_length=150)
     phone_number: str = Field(min_length=1, max_length=30)
     password: str = Field(min_length=4, max_length=128)
+    owner_sudo_password: str = Field(min_length=6, max_length=128)
 
 
 class ShopLoginRequest(BaseModel):
@@ -229,6 +230,33 @@ class ShopUserResponse(BaseModel):
     phone_number: str
     role: str
     card_commission_rate: float
+    brand_logo_data_url: Optional[str] = None
+
+
+class OwnerVerifySudoRequest(BaseModel):
+    sudo_password: str = Field(min_length=1, max_length=128)
+
+
+class OwnerVerifySudoResponse(BaseModel):
+    owner_token: str
+    expires_in_seconds: int = 1800
+
+
+class OwnerChangeSudoPasswordRequest(BaseModel):
+    current_sudo_password: str = Field(min_length=1, max_length=128)
+    new_sudo_password: str = Field(min_length=6, max_length=128)
+
+
+class OwnerOkResponse(BaseModel):
+    ok: bool = True
+
+
+class OwnerLogoUpdateRequest(BaseModel):
+    brand_logo_data_url: str = Field(min_length=1)
+
+
+class OwnerLogoResponse(BaseModel):
+    brand_logo_data_url: Optional[str] = None
 
 
 class ShopSettingsUpdate(BaseModel):

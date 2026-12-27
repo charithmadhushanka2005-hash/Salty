@@ -37,6 +37,8 @@ class ShopAccount(Base):
     owner_name = Column(String(150), nullable=False)
     phone_number = Column(String(30), unique=True, nullable=False, index=True)
     password_hash = Column(String(255), nullable=False)
+    owner_sudo_password_hash = Column(String(255), nullable=True)
+    brand_logo_data_url = Column(Text, nullable=True)
     role = Column(String(20), nullable=False, default="owner")
     is_active = Column(Boolean, nullable=False, default=True)
     card_commission_rate = Column(Float, nullable=False, default=3.0)

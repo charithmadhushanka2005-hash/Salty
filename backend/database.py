@@ -129,6 +129,18 @@ SAFE_COLUMN_MIGRATIONS: Sequence[Tuple[str, str, str, str]] = (
         "VARCHAR(120)",
         "VARCHAR(120)",
     ),
+    (
+        "shops",
+        "owner_sudo_password_hash",
+        "VARCHAR(255)",
+        "VARCHAR(255)",
+    ),
+    (
+        "shops",
+        "brand_logo_data_url",
+        "TEXT",
+        "TEXT",
+    ),
 )
 DEFAULT_CATEGORY_MISSING_SQL = """
     SELECT EXISTS (

@@ -5,7 +5,7 @@ from typing import Optional
 
 import bcrypt
 import jwt
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, Header, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 
@@ -21,6 +21,8 @@ if not JWT_SECRET_KEY:
     JWT_SECRET_KEY = secrets.token_urlsafe(32)
 JWT_ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_DAYS = 7
+OWNER_SUDO_SCOPE = "owner_sudo"
+OWNER_UNLOCK_EXPIRE_SECONDS = 30 * 60
 
 bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -30,8 +32,10 @@ def hash_password(password: str) -> str:
     return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
 
 
-def verify_password(plain_password: str, password_hash: str) -> bool:
+def verify_password(plain_password: str, password_hash: Optional[str]) -> bool:
     """Verify a plain-text password against a stored bcrypt hash."""
+    if not plain_password or not password_hash:
+        return False
     try:
         return bcrypt.checkpw(
             plain_password.encode("utf-8"),
@@ -50,6 +54,58 @@ def create_access_token(shop: ShopAccount) -> str:
         "exp": expires_at,
     }
     return jwt.encode(payload, JWT_SECRET_KEY, algorithm=JWT_ALGORITHM)
+
+
+def create_owner_unlock_token(shop_id: int) -> str:
+    """Issue a short-lived (30 min) signed JWT bound to shop_id and scope='owner_sudo'."""
+    now = datetime.now(timezone.utc)
+    payload = {
+        "sub": str(shop_id),
+        "scope": OWNER_SUDO_SCOPE,
+        "iat": now,
+        "exp": now + timedelta(seconds=OWNER_UNLOCK_EXPIRE_SECONDS),
+    }
+    return jwt.encode(payload, JWT_SECRET_KEY, algorithm=JWT_ALGORITHM)
+
+
+def verify_owner_unlock_token(token: Optional[str], expected_shop_id: int) -> None:
+    """Validate an X-Owner-Token header for scope='owner_sudo' and matching shop_id."""
+    if not token or not token.strip():
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Owner sudo unlock token is required.",
+        )
+    try:
+        payload = jwt.decode(
+            token.strip(),
+            JWT_SECRET_KEY,
+            algorithms=[JWT_ALGORITHM],
+        )
+        if payload.get("scope") != OWNER_SUDO_SCOPE:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid owner unlock token scope.",
+            )
+        subject = payload.get("sub")
+        if subject is None:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid owner unlock token.",
+            )
+        token_shop_id = int(subject)
+    except HTTPException:
+        raise
+    except (jwt.PyJWTError, ValueError, TypeError) as error:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired owner unlock token.",
+        ) from error
+
+    if token_shop_id != expected_shop_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Owner unlock token does not belong to this shop.",
+        )
 
 
 def get_current_shop(
@@ -71,6 +127,8 @@ def get_current_shop(
             JWT_SECRET_KEY,
             algorithms=[JWT_ALGORITHM],
         )
+        if payload.get("scope") is not None:
+            raise unauthorized
         subject = payload.get("sub")
         if subject is None:
             raise unauthorized
@@ -82,6 +140,27 @@ def get_current_shop(
     if shop is None or not shop.is_active:
         raise unauthorized
     return shop
+
+
+def require_owner(
+    current_shop: ShopAccount = Depends(get_current_shop),
+) -> ShopAccount:
+    """Ensure the authenticated user holds the Owner role (excludes host accounts)."""
+    if current_shop.role != "owner":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Owner account access required.",
+        )
+    return current_shop
+
+
+def require_owner_unlock(
+    current_shop: ShopAccount = Depends(require_owner),
+    x_owner_token: Optional[str] = Header(default=None, alias="X-Owner-Token"),
+) -> ShopAccount:
+    """Ensure an owner shop account also presents a valid X-Owner-Token unlock header."""
+    verify_owner_unlock_token(x_owner_token, current_shop.id)
+    return current_shop
 
 
 def require_host(

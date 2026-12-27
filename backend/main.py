@@ -1,3 +1,5 @@
+import base64
+import binascii
 import json
 import math
 import os
@@ -19,10 +21,14 @@ from sqlalchemy.exc import IntegrityError, OperationalError, SQLAlchemyError
 from sqlalchemy.orm import Session, selectinload
 
 from auth import (
+    OWNER_UNLOCK_EXPIRE_SECONDS,
     create_access_token,
+    create_owner_unlock_token,
     get_current_shop,
     hash_password,
     require_host,
+    require_owner,
+    require_owner_unlock,
     verify_password,
 )
 from database import (
@@ -58,6 +64,12 @@ from schemas import (
     HostOverviewResponse,
     HostStorageResponse,
     HostShopSummary,
+    OwnerChangeSudoPasswordRequest,
+    OwnerLogoResponse,
+    OwnerLogoUpdateRequest,
+    OwnerOkResponse,
+    OwnerVerifySudoRequest,
+    OwnerVerifySudoResponse,
     RestockRequest,
     ReturnLookupItem,
     ReturnLookupResponse,
@@ -79,6 +91,12 @@ from schemas import (
 
 HOST_ADMIN_PASSWORD = os.getenv("HOST_ADMIN_PASSWORD")
 MAX_BACKUP_BYTES = 10 * 1024 * 1024
+MAX_LOGO_BYTES = 250_000
+MAX_LOGO_DATA_URL_CHARS = 400_000
+PNG_DATA_URL_PREFIX = "data:image/png;base64,"
+JPEG_DATA_URL_PREFIX = "data:image/jpeg;base64,"
+PNG_MAGIC_BYTES = b"\x89PNG\r\n\x1a\n"
+JPEG_MAGIC_BYTES = b"\xff\xd8\xff"
 NEON_FREE_QUOTA_BYTES = 1024 * 1024 * 1024
 SRI_LANKA_TZ = timezone(timedelta(hours=5, minutes=30))
 RETURN_WINDOW_DAYS = 10
@@ -303,15 +321,39 @@ def register_shop(payload: ShopRegisterRequest, db: Session = Depends(get_db)):
     shop_name = payload.shop_name.strip()
     owner_name = payload.owner_name.strip()
     phone_number = payload.phone_number.strip()
-    if not shop_name or not owner_name or not phone_number or not payload.password.strip():
+    if (
+        not shop_name
+        or not owner_name
+        or not phone_number
+        or not payload.password.strip()
+        or not payload.owner_sudo_password.strip()
+    ):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="Shop name, owner name, phone number, and password are required.",
+            detail="Shop name, owner name, phone number, password, and owner sudo password are required.",
+        )
+    if len(payload.owner_sudo_password.strip()) < 6:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Owner sudo password must be at least 6 characters.",
         )
     if len(payload.password.encode("utf-8")) > 72:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="Password must not exceed bcrypt's 72-byte limit.",
+        )
+    if len(payload.owner_sudo_password.encode("utf-8")) > 72:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Owner sudo password must not exceed bcrypt's 72-byte limit.",
+        )
+    if (
+        payload.owner_sudo_password == payload.password
+        or payload.owner_sudo_password.strip() == payload.password.strip()
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Owner sudo password must be different from your normal account password.",
         )
 
     existing = (
@@ -330,6 +372,7 @@ def register_shop(payload: ShopRegisterRequest, db: Session = Depends(get_db)):
         owner_name=owner_name,
         phone_number=phone_number,
         password_hash=hash_password(payload.password),
+        owner_sudo_password_hash=hash_password(payload.owner_sudo_password),
         role="owner",
         is_active=True,
     )
@@ -383,6 +426,137 @@ def get_me(
 ):
     ensure_year_rollover(db, current_shop.id)
     return current_shop
+
+
+def validate_brand_logo_data_url(raw_data_url: str) -> str:
+    cleaned = raw_data_url.strip()
+    if cleaned.startswith(PNG_DATA_URL_PREFIX):
+        prefix = PNG_DATA_URL_PREFIX
+        expected_magic = PNG_MAGIC_BYTES
+    elif cleaned.startswith(JPEG_DATA_URL_PREFIX):
+        prefix = JPEG_DATA_URL_PREFIX
+        expected_magic = JPEG_MAGIC_BYTES
+    else:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Logo must be a valid PNG or JPEG base64 data URL.",
+        )
+
+    if len(cleaned) > MAX_LOGO_DATA_URL_CHARS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Logo image must not exceed 250 KB.",
+        )
+
+    encoded_part = cleaned[len(prefix) :]
+    if not encoded_part:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Logo image data cannot be empty.",
+        )
+
+    try:
+        decoded_bytes = base64.b64decode(encoded_part, validate=True)
+    except (binascii.Error, ValueError) as error:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Logo contains invalid base64 image data.",
+        ) from error
+
+    if len(decoded_bytes) == 0 or len(decoded_bytes) > MAX_LOGO_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Logo image must not exceed 250 KB.",
+        )
+
+    if not decoded_bytes.startswith(expected_magic):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Logo file signature does not match PNG or JPEG format.",
+        )
+
+    return cleaned
+
+
+@app.post("/api/owner/verify-sudo", response_model=OwnerVerifySudoResponse)
+def verify_owner_sudo(
+    payload: OwnerVerifySudoRequest,
+    current_shop: ShopAccount = Depends(require_owner),
+):
+    if not current_shop.owner_sudo_password_hash or not verify_password(
+        payload.sudo_password, current_shop.owner_sudo_password_hash
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid owner sudo password.",
+        )
+    return OwnerVerifySudoResponse(
+        owner_token=create_owner_unlock_token(current_shop.id),
+        expires_in_seconds=OWNER_UNLOCK_EXPIRE_SECONDS,
+    )
+
+
+@app.put("/api/owner/sudo-password", response_model=OwnerOkResponse)
+def update_owner_sudo_password(
+    payload: OwnerChangeSudoPasswordRequest,
+    current_shop: ShopAccount = Depends(require_owner_unlock),
+    db: Session = Depends(get_db),
+):
+    if not current_shop.owner_sudo_password_hash or not verify_password(
+        payload.current_sudo_password, current_shop.owner_sudo_password_hash
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Current owner sudo password is incorrect.",
+        )
+    if len(payload.new_sudo_password.strip()) < 6:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="New owner sudo password must be at least 6 characters.",
+        )
+    if len(payload.new_sudo_password.encode("utf-8")) > 72:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="New owner sudo password must not exceed bcrypt's 72-byte limit.",
+        )
+    if verify_password(payload.new_sudo_password, current_shop.password_hash) or (
+        payload.new_sudo_password.strip() != payload.new_sudo_password
+        and verify_password(
+            payload.new_sudo_password.strip(), current_shop.password_hash
+        )
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Owner sudo password must be different from your normal account password.",
+        )
+
+    current_shop.owner_sudo_password_hash = hash_password(payload.new_sudo_password)
+    db.commit()
+    return OwnerOkResponse(ok=True)
+
+
+@app.put("/api/owner/logo", response_model=OwnerLogoResponse)
+def update_owner_logo(
+    payload: OwnerLogoUpdateRequest,
+    current_shop: ShopAccount = Depends(require_owner_unlock),
+    db: Session = Depends(get_db),
+):
+    validated_data_url = validate_brand_logo_data_url(payload.brand_logo_data_url)
+    current_shop.brand_logo_data_url = validated_data_url
+    db.commit()
+    db.refresh(current_shop)
+    return OwnerLogoResponse(brand_logo_data_url=current_shop.brand_logo_data_url)
+
+
+@app.delete("/api/owner/logo", response_model=OwnerLogoResponse)
+def delete_owner_logo(
+    current_shop: ShopAccount = Depends(require_owner_unlock),
+    db: Session = Depends(get_db),
+):
+    current_shop.brand_logo_data_url = None
+    db.commit()
+    db.refresh(current_shop)
+    return OwnerLogoResponse(brand_logo_data_url=None)
 
 
 @app.get("/api/categories", response_model=List[CategoryResponse])
