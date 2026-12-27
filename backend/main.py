@@ -1,3 +1,4 @@
+import json
 import math
 import os
 import re
@@ -40,6 +41,7 @@ from models import (
     ShopCategory,
     StockItem,
     Worker,
+    YearlyReport,
 )
 from schemas import (
     AuthResponse,
@@ -537,6 +539,9 @@ def delete_shop_as_host(
         db.query(Bill).filter(Bill.shop_id == shop.id).delete(
             synchronize_session=False
         )
+        db.query(YearlyReport).filter(YearlyReport.shop_id == shop.id).delete(
+            synchronize_session=False
+        )
         db.query(StockItem).filter(StockItem.shop_id == shop.id).delete(
             synchronize_session=False
         )
@@ -672,15 +677,38 @@ def enrich_bill_return_items(
     if not all_returns:
         return {}
 
-    # 1. Batch-load matching original BillItem rows scoped to shop_id
+    snap_cat_by_id: dict[int, str | None] = {}
+    snap_worker_id_by_id: dict[int, int | None] = {}
+    snap_worker_name_by_id: dict[int, str | None] = {}
+    needs_orig_lookup: list[BillReturnItem] = []
+
+    for ret in all_returns:
+        s_cat = (
+            ret.category.strip()
+            if ret.category and ret.category.strip()
+            else None
+        )
+        s_wid = ret.original_worker_id
+        s_wname = (
+            ret.original_worker_name.strip()
+            if ret.original_worker_name and ret.original_worker_name.strip()
+            else None
+        )
+        snap_cat_by_id[ret.id] = s_cat
+        snap_worker_id_by_id[ret.id] = s_wid
+        snap_worker_name_by_id[ret.id] = s_wname
+        if s_cat is None or s_wid is None or s_wname is None:
+            needs_orig_lookup.append(ret)
+
+    # 1. Batch-load matching original BillItem rows scoped to shop_id only when snapshots are missing
     orig_item_ids = {
         ret.original_bill_item_id
-        for ret in all_returns
+        for ret in needs_orig_lookup
         if ret.original_bill_item_id is not None
     }
     orig_bill_ids = {
         ret.original_bill_id
-        for ret in all_returns
+        for ret in needs_orig_lookup
         if ret.original_bill_id is not None
     }
     orig_by_id: dict[int, BillItem] = {}
@@ -709,27 +737,35 @@ def enrich_bill_return_items(
     fallback_stock_codes: set[str] = set()
     for ret in all_returns:
         norm_code = normalize_item_code(ret.item_code)
-        orig_item = (
-            orig_by_id.get(ret.original_bill_item_id)
-            if ret.original_bill_item_id is not None
-            else None
-        )
+        orig_item: BillItem | None = None
         if (
-            orig_item is not None
-            and ret.original_bill_id is not None
-            and orig_item.bill_id != ret.original_bill_id
+            snap_cat_by_id[ret.id] is None
+            or snap_worker_id_by_id[ret.id] is None
+            or snap_worker_name_by_id[ret.id] is None
         ):
-            orig_item = None
-        if orig_item is None and ret.original_bill_id is not None:
-            orig_item = orig_by_bill_and_code.get((ret.original_bill_id, norm_code))
+            orig_item = (
+                orig_by_id.get(ret.original_bill_item_id)
+                if ret.original_bill_item_id is not None
+                else None
+            )
+            if (
+                orig_item is not None
+                and ret.original_bill_id is not None
+                and orig_item.bill_id != ret.original_bill_id
+            ):
+                orig_item = None
+            if orig_item is None and ret.original_bill_id is not None:
+                orig_item = orig_by_bill_and_code.get((ret.original_bill_id, norm_code))
         resolved_orig[ret.id] = orig_item
-        if not (orig_item and orig_item.category and orig_item.category.strip()):
+        if snap_cat_by_id[ret.id] is None and not (
+            orig_item and orig_item.category and orig_item.category.strip()
+        ):
             if ret.stock_item_id is not None:
                 fallback_stock_ids.add(ret.stock_item_id)
             if norm_code:
                 fallback_stock_codes.add(norm_code.lower())
 
-    # 2. Batch-load StockItem rows (shop-scoped) only if any category is missing
+    # 2. Batch-load StockItem rows (shop-scoped) only if any category is still missing
     stock_by_id: dict[int, StockItem] = {}
     stock_by_code: dict[str, StockItem] = {}
     if fallback_stock_ids or fallback_stock_codes:
@@ -750,6 +786,8 @@ def enrich_bill_return_items(
     # 3. Batch-load ShopCategory rows (shop-scoped) for 2-letter prefix fallback
     need_prefix_fallback = False
     for ret in all_returns:
+        if snap_cat_by_id[ret.id] is not None:
+            continue
         norm_code = normalize_item_code(ret.item_code)
         orig_item = resolved_orig.get(ret.id)
         stock_item = (
@@ -780,40 +818,56 @@ def enrich_bill_return_items(
     for ret in all_returns:
         norm_code = normalize_item_code(ret.item_code)
         orig_item = resolved_orig.get(ret.id)
-        stock_item = (
-            stock_by_id.get(ret.stock_item_id)
-            if ret.stock_item_id is not None
-            else None
-        ) or stock_by_code.get(norm_code)
-        orig_cat = (
-            orig_item.category.strip()
-            if orig_item and orig_item.category and orig_item.category.strip()
-            else None
-        )
-        stock_cat = (
-            stock_item.category.strip()
-            if stock_item and stock_item.category and stock_item.category.strip()
-            else None
-        )
-        prefix_cat = (
-            category_by_prefix.get(norm_code[:2].lower())
-            if len(norm_code) >= 2
-            else None
-        )
-        original_worker_id = (
-            orig_item.worker_id
-            if orig_item and orig_item.worker_id is not None
-            else None
-        )
-        original_worker_name = (
-            orig_item.worker_name.strip()
-            if orig_item and orig_item.worker_name and orig_item.worker_name.strip()
-            else "Unassigned"
-        )
+        snap_cat = snap_cat_by_id[ret.id]
+        if snap_cat is not None:
+            final_category = snap_cat
+        else:
+            stock_item = (
+                stock_by_id.get(ret.stock_item_id)
+                if ret.stock_item_id is not None
+                else None
+            ) or stock_by_code.get(norm_code)
+            orig_cat = (
+                orig_item.category.strip()
+                if orig_item and orig_item.category and orig_item.category.strip()
+                else None
+            )
+            stock_cat = (
+                stock_item.category.strip()
+                if stock_item and stock_item.category and stock_item.category.strip()
+                else None
+            )
+            prefix_cat = (
+                category_by_prefix.get(norm_code[:2].lower())
+                if len(norm_code) >= 2
+                else None
+            )
+            final_category = orig_cat or stock_cat or prefix_cat or "Uncategorized"
+
+        snap_wid = snap_worker_id_by_id[ret.id]
+        if snap_wid is not None:
+            final_worker_id = snap_wid
+        else:
+            final_worker_id = (
+                orig_item.worker_id
+                if orig_item and orig_item.worker_id is not None
+                else None
+            )
+
+        snap_wname = snap_worker_name_by_id[ret.id]
+        if snap_wname is not None:
+            final_worker_name = snap_wname
+        else:
+            final_worker_name = (
+                orig_item.worker_name.strip()
+                if orig_item and orig_item.worker_name and orig_item.worker_name.strip()
+                else "Unassigned"
+            )
+
         enrichment[ret.id] = {
-            "category": orig_cat or stock_cat or prefix_cat or "Uncategorized",
-            "original_worker_id": original_worker_id,
-            "original_worker_name": original_worker_name,
+            "category": final_category,
+            "original_worker_id": final_worker_id,
+            "original_worker_name": final_worker_name,
         }
     return enrichment
 
@@ -874,13 +928,19 @@ def serialize_bill(
     )
 
 
-def next_bill_number(db: Session, shop_id: int) -> str:
-    highest = 1000
-    for (bill_number,) in db.query(Bill.bill_number).filter(Bill.shop_id == shop_id).all():
-        match = re.fullmatch(r"BILL-(\d+)", bill_number)
-        if match:
-            highest = max(highest, int(match.group(1)))
-    return f"BILL-{highest + 1}"
+def allocate_next_bill_number(db: Session, shop_id: int) -> str:
+    shop = (
+        db.query(ShopAccount)
+        .populate_existing()
+        .filter(ShopAccount.id == shop_id)
+        .with_for_update()
+        .first()
+    )
+    if shop is None:
+        raise HTTPException(status_code=404, detail="Shop account not found.")
+    seq = max(int(shop.next_bill_seq or 10001), 10001)
+    shop.next_bill_seq = seq + 1
+    return f"BILL-{seq}"
 
 
 @app.get("/api/stock", response_model=List[StockResponse])
@@ -1327,6 +1387,21 @@ def create_exchange_bill(
                 orig_item = entry["bill_item"]
                 unit_price = float(orig_item.selling_price)
                 buying_price = float(orig_item.buying_price)
+                orig_cat = (
+                    orig_item.category.strip()
+                    if orig_item.category and orig_item.category.strip()
+                    else None
+                )
+                orig_worker_id = (
+                    orig_item.worker_id
+                    if orig_item.worker_id is not None
+                    else None
+                )
+                orig_worker_name = (
+                    orig_item.worker_name.strip()[:120]
+                    if orig_item.worker_name and orig_item.worker_name.strip()
+                    else "Unassigned"
+                )
                 return_rows_to_create.append(
                     {
                         "original_bill_item_id": orig_item.id,
@@ -1337,6 +1412,9 @@ def create_exchange_bill(
                         "unit_price": unit_price,
                         "buying_price": buying_price,
                         "line_total": round(unit_price * take, 2),
+                        "orig_category": orig_cat,
+                        "original_worker_id": orig_worker_id,
+                        "original_worker_name": orig_worker_name,
                     }
                 )
                 entry["remaining_qty"] -= take
@@ -1386,6 +1464,34 @@ def create_exchange_bill(
             if stock_item is not None:
                 stock_item.quantity += row["quantity"]
                 row["stock_item_id"] = stock_item.id
+            stock_cat = (
+                stock_item.category.strip()
+                if stock_item is not None
+                and stock_item.category
+                and stock_item.category.strip()
+                else None
+            )
+            row["resolved_category"] = row["orig_category"] or stock_cat
+
+        if any(row["resolved_category"] is None for row in return_rows_to_create):
+            category_by_prefix = {
+                (cat.code_prefix or "").strip().lower(): cat.name.strip()
+                for cat in db.query(ShopCategory)
+                .filter(ShopCategory.shop_id == current_shop.id)
+                .all()
+                if (cat.code_prefix or "").strip() and (cat.name or "").strip()
+            }
+            for row in return_rows_to_create:
+                if row["resolved_category"] is None:
+                    code_norm = row["item_code"]
+                    prefix_cat = (
+                        category_by_prefix.get(code_norm[:2].lower())
+                        if len(code_norm) >= 2
+                        else None
+                    )
+                    row["resolved_category"] = prefix_cat or "Uncategorized"
+        for row in return_rows_to_create:
+            row["category"] = (row["resolved_category"] or "Uncategorized")[:60]
 
         # 5. NEXT validate workers and new items stock (after returns added back)
         worker_by_id: dict[int, Worker] = {}
@@ -1468,7 +1574,7 @@ def create_exchange_bill(
 
         exchange_bill = Bill(
             shop_id=current_shop.id,
-            bill_number=next_bill_number(db, current_shop.id),
+            bill_number=allocate_next_bill_number(db, current_shop.id),
             customer_name=customer_name,
             customer_phone=customer_phone,
             payment_method=payment_method,
@@ -1514,6 +1620,9 @@ def create_exchange_bill(
                     unit_price=row["unit_price"],
                     buying_price=row["buying_price"],
                     line_total=row["line_total"],
+                    category=row["category"],
+                    original_worker_id=row["original_worker_id"],
+                    original_worker_name=row["original_worker_name"],
                 )
             )
 
@@ -1619,7 +1728,7 @@ def create_bill(
         )
         bill = Bill(
             shop_id=current_shop.id,
-            bill_number=next_bill_number(db, current_shop.id),
+            bill_number=allocate_next_bill_number(db, current_shop.id),
             customer_name=payload.customer_name.strip(),
             customer_phone=(payload.customer_phone or "").strip() or None,
             payment_method=payload.payment_method,
@@ -1902,15 +2011,18 @@ async def restore_database_backup(
                 detail="Backup file exceeds the 10 MB upload limit.",
             )
         raw_body.extend(chunk)
+    raw_bytes = bytes(raw_body)
+    raw_body.clear()
     try:
-        payload = BackupRestoreRequest.model_validate_json(bytes(raw_body))
+        payload = BackupRestoreRequest.model_validate_json(raw_bytes)
+        raw_data = json.loads(raw_bytes)
     except (ValidationError, ValueError) as error:
         raise HTTPException(
             status_code=422,
             detail="Backup payload must be valid JSON with the required data structure.",
         ) from error
     finally:
-        raw_body.clear()
+        del raw_bytes
 
     restored_workers = 0
     restored_stock_items = 0
@@ -1918,6 +2030,15 @@ async def restore_database_backup(
     restored_bill_items = 0
 
     try:
+        shop = (
+            db.query(ShopAccount)
+            .populate_existing()
+            .filter(ShopAccount.id == current_shop.id)
+            .with_for_update()
+            .first()
+        )
+        if shop is None:
+            raise HTTPException(status_code=404, detail="Shop account not found.")
         workers_by_name = {
             worker.name.strip().casefold(): worker
             for worker in db.query(Worker)
@@ -2027,14 +2148,62 @@ async def restore_database_backup(
             .filter(Bill.shop_id == current_shop.id)
             .all()
         }
+        raw_bills_by_id: dict[int, dict] = {}
+        raw_bills_list = (
+            raw_data.get("bills") if isinstance(raw_data, dict) else None
+        )
+        if isinstance(raw_bills_list, list):
+            for entry in raw_bills_list:
+                if (
+                    isinstance(entry, dict)
+                    and isinstance(entry.get("id"), int)
+                    and not isinstance(entry.get("id"), bool)
+                ):
+                    raw_bills_by_id[entry["id"]] = entry
+
+        max_restored_bill_num = 0
         bill_refs_by_source: dict[int, Bill] = {}
+        pending_orig_bill_links: list[tuple[Bill, int]] = []
         source_bill_ids = {source_bill.id for source_bill in payload.bills}
         for source_bill in payload.bills:
             bill_number = source_bill.bill_number.strip()
             if not bill_number:
                 raise HTTPException(status_code=422, detail="Backup contains an empty bill number.")
+            bill_num_match = re.fullmatch(
+                r"BILL-(\d{1,18})", bill_number, re.IGNORECASE
+            )
+            if bill_num_match:
+                max_restored_bill_num = max(
+                    max_restored_bill_num, int(bill_num_match.group(1))
+                )
             if bill_number in existing_bill_numbers:
                 continue
+            raw_bill = raw_bills_by_id.get(source_bill.id, {})
+            is_exchange = bool(raw_bill.get("is_exchange", False))
+            raw_orig_num = raw_bill.get("original_bill_number")
+            original_bill_number = (
+                raw_orig_num.strip()[:40]
+                if isinstance(raw_orig_num, str) and raw_orig_num.strip()
+                else None
+            )
+            raw_ret_credit = raw_bill.get("return_credit_amount")
+            return_credit_amount = (
+                float(raw_ret_credit)
+                if isinstance(raw_ret_credit, (int, float))
+                and not isinstance(raw_ret_credit, bool)
+                and math.isfinite(float(raw_ret_credit))
+                and float(raw_ret_credit) >= 0.0
+                else 0.0
+            )
+            raw_new_total = raw_bill.get("new_items_total")
+            new_items_total = (
+                float(raw_new_total)
+                if isinstance(raw_new_total, (int, float))
+                and not isinstance(raw_new_total, bool)
+                and math.isfinite(float(raw_new_total))
+                and float(raw_new_total) >= 0.0
+                else source_bill.grand_total
+            )
             bill = Bill(
                 shop_id=current_shop.id,
                 bill_number=bill_number,
@@ -2045,16 +2214,30 @@ async def restore_database_backup(
                 card_commission_amount=source_bill.card_commission_amount,
                 created_at=source_bill.created_at,
                 grand_total=source_bill.grand_total,
-                is_exchange=False,
-                return_credit_amount=0.0,
-                new_items_total=source_bill.grand_total,
+                is_exchange=is_exchange,
+                original_bill_number=original_bill_number,
+                return_credit_amount=return_credit_amount,
+                new_items_total=new_items_total,
             )
             db.add(bill)
             existing_bill_numbers.add(bill_number)
             bill_refs_by_source[source_bill.id] = bill
+            raw_orig_bill_id = raw_bill.get("original_bill_id")
+            if (
+                isinstance(raw_orig_bill_id, int)
+                and not isinstance(raw_orig_bill_id, bool)
+                and raw_orig_bill_id > 0
+            ):
+                pending_orig_bill_links.append((bill, raw_orig_bill_id))
             restored_bills += 1
         db.flush()
 
+        for restored_bill, src_orig_bill_id in pending_orig_bill_links:
+            mapped_orig_bill = bill_refs_by_source.get(src_orig_bill_id)
+            if mapped_orig_bill is not None:
+                restored_bill.original_bill_id = mapped_orig_bill.id
+
+        bill_item_refs_by_source: dict[int, BillItem] = {}
         for source_item in payload.bill_items:
             if source_item.bill_id not in source_bill_ids:
                 raise HTTPException(
@@ -2075,22 +2258,173 @@ async def restore_database_backup(
                     status_code=422,
                     detail="Backup contains a bill item with no matching stock item or worker.",
                 )
-            bill.items.append(
-                BillItem(
-                    stock_item_id=stock_item.id,
-                    item_code=normalize_item_code(source_item.item_code),
-                    item_name=source_item.item_name,
-                    category=source_item.category,
-                    quantity=source_item.quantity,
-                    buying_price=source_item.buying_price,
-                    selling_price=source_item.selling_price,
-                    worker_id=worker.id,
-                    worker_name=source_item.worker_name,
+            created_bill_item = BillItem(
+                stock_item_id=stock_item.id,
+                item_code=normalize_item_code(source_item.item_code),
+                item_name=source_item.item_name,
+                category=source_item.category,
+                quantity=source_item.quantity,
+                buying_price=source_item.buying_price,
+                selling_price=source_item.selling_price,
+                worker_id=worker.id,
+                worker_name=source_item.worker_name,
+            )
+            bill.items.append(created_bill_item)
+            bill_item_refs_by_source[source_item.id] = created_bill_item
+            restored_bill_items += 1
+        db.flush()
+
+        return_entries: list[tuple[int, dict]] = []
+        bills_with_nested_returns: set[int] = set()
+        for source_bill in payload.bills:
+            raw_bill = raw_bills_by_id.get(source_bill.id)
+            if not isinstance(raw_bill, dict):
+                continue
+            nested_returns = raw_bill.get("returned_items")
+            if isinstance(nested_returns, list) and nested_returns:
+                bills_with_nested_returns.add(source_bill.id)
+                for entry in nested_returns:
+                    if isinstance(entry, dict):
+                        return_entries.append((source_bill.id, entry))
+
+        if isinstance(raw_data, dict):
+            top_returns = raw_data.get("bill_return_items")
+            if not isinstance(top_returns, list):
+                top_returns = raw_data.get("returned_items")
+            if isinstance(top_returns, list):
+                for entry in top_returns:
+                    if not isinstance(entry, dict):
+                        continue
+                    ex_src_id = entry.get("exchange_bill_id")
+                    if not isinstance(ex_src_id, int) or isinstance(ex_src_id, bool):
+                        ex_src_id = entry.get("bill_id")
+                    if (
+                        isinstance(ex_src_id, int)
+                        and not isinstance(ex_src_id, bool)
+                        and ex_src_id not in bills_with_nested_returns
+                    ):
+                        return_entries.append((ex_src_id, entry))
+
+        for ex_src_id, entry in return_entries:
+            exchange_bill = bill_refs_by_source.get(ex_src_id)
+            if exchange_bill is None:
+                continue
+            raw_code = entry.get("item_code")
+            raw_name = entry.get("item_name")
+            raw_qty = entry.get("quantity")
+            raw_unit_price = entry.get("unit_price")
+            raw_buying_price = entry.get("buying_price", 0.0)
+            if (
+                not isinstance(raw_code, str)
+                or not normalize_item_code(raw_code)
+                or not isinstance(raw_name, str)
+                or not raw_name.strip()
+                or not isinstance(raw_qty, int)
+                or isinstance(raw_qty, bool)
+                or raw_qty < 1
+                or not isinstance(raw_unit_price, (int, float))
+                or isinstance(raw_unit_price, bool)
+                or not math.isfinite(float(raw_unit_price))
+                or float(raw_unit_price) < 0.0
+                or not isinstance(raw_buying_price, (int, float))
+                or isinstance(raw_buying_price, bool)
+                or not math.isfinite(float(raw_buying_price))
+                or float(raw_buying_price) < 0.0
+            ):
+                raise HTTPException(
+                    status_code=422,
+                    detail="Backup contains an invalid returned item record.",
+                )
+            norm_ret_code = normalize_item_code(raw_code)[:40]
+            unit_price = float(raw_unit_price)
+            buying_price = float(raw_buying_price)
+            raw_line_total = entry.get("line_total")
+            if (
+                isinstance(raw_line_total, (int, float))
+                and not isinstance(raw_line_total, bool)
+                and math.isfinite(float(raw_line_total))
+                and float(raw_line_total) >= 0.0
+            ):
+                line_total = float(raw_line_total)
+            else:
+                line_total = round(unit_price * raw_qty, 2)
+
+            raw_orig_bid = entry.get("original_bill_id")
+            mapped_orig_bill = (
+                bill_refs_by_source.get(raw_orig_bid)
+                if isinstance(raw_orig_bid, int) and not isinstance(raw_orig_bid, bool)
+                else None
+            )
+            raw_orig_biid = entry.get("original_bill_item_id")
+            mapped_orig_bi = (
+                bill_item_refs_by_source.get(raw_orig_biid)
+                if isinstance(raw_orig_biid, int) and not isinstance(raw_orig_biid, bool)
+                else None
+            )
+            raw_stock_id = entry.get("stock_item_id")
+            mapped_stock = (
+                stock_refs_by_source.get(raw_stock_id)
+                if isinstance(raw_stock_id, int) and not isinstance(raw_stock_id, bool)
+                else None
+            ) or stock_by_code.get(norm_ret_code)
+
+            raw_cat = entry.get("category")
+            snap_category = (
+                raw_cat.strip()[:60]
+                if isinstance(raw_cat, str) and raw_cat.strip()
+                else None
+            )
+            raw_orig_wid = entry.get("original_worker_id")
+            if (
+                isinstance(raw_orig_wid, int)
+                and not isinstance(raw_orig_wid, bool)
+                and raw_orig_wid > 0
+            ):
+                mapped_worker = worker_refs_by_source.get(raw_orig_wid)
+                snap_worker_id = (
+                    mapped_worker.id if mapped_worker is not None else raw_orig_wid
+                )
+            else:
+                snap_worker_id = None
+            raw_orig_wname = entry.get("original_worker_name")
+            snap_worker_name = (
+                raw_orig_wname.strip()[:120]
+                if isinstance(raw_orig_wname, str) and raw_orig_wname.strip()
+                else None
+            )
+
+            exchange_bill.returned_items.append(
+                BillReturnItem(
+                    shop_id=current_shop.id,
+                    exchange_bill_id=exchange_bill.id,
+                    original_bill_id=(
+                        mapped_orig_bill.id if mapped_orig_bill is not None else None
+                    ),
+                    original_bill_item_id=(
+                        mapped_orig_bi.id if mapped_orig_bi is not None else None
+                    ),
+                    stock_item_id=(
+                        mapped_stock.id if mapped_stock is not None else None
+                    ),
+                    item_code=norm_ret_code,
+                    item_name=raw_name.strip()[:160],
+                    quantity=raw_qty,
+                    unit_price=unit_price,
+                    buying_price=buying_price,
+                    line_total=line_total,
+                    category=snap_category,
+                    original_worker_id=snap_worker_id,
+                    original_worker_name=snap_worker_name,
                 )
             )
-            restored_bill_items += 1
+
+        current_seq = int(shop.next_bill_seq or 10001)
+        shop.next_bill_seq = max(current_seq, max_restored_bill_num + 1, 10001)
+        shop.last_rollover_check_date = None
+
         db.commit()
         del payload
+        del raw_data
     except HTTPException:
         db.rollback()
         raise

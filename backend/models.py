@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     Column,
     DateTime,
@@ -9,6 +10,7 @@ from sqlalchemy import (
     Index,
     Integer,
     String,
+    Text,
     UniqueConstraint,
 )
 from sqlalchemy.orm import relationship
@@ -38,6 +40,9 @@ class ShopAccount(Base):
     role = Column(String(20), nullable=False, default="owner")
     is_active = Column(Boolean, nullable=False, default=True)
     card_commission_rate = Column(Float, nullable=False, default=3.0)
+    next_bill_seq = Column(BigInteger, nullable=False, default=10001)
+    last_archived_year = Column(Integer, nullable=False, default=0)
+    last_rollover_check_date = Column(String(10), nullable=True)
     created_at = Column(
         String(50),
         nullable=False,
@@ -48,6 +53,7 @@ class ShopAccount(Base):
     categories = relationship("ShopCategory", back_populates="shop", cascade="all, delete-orphan")
     workers = relationship("Worker", back_populates="shop", cascade="all, delete-orphan")
     bills = relationship("Bill", back_populates="shop", cascade="all, delete-orphan")
+    yearly_reports = relationship("YearlyReport", back_populates="shop", cascade="all, delete-orphan")
 
 
 class ShopCategory(Base):
@@ -216,12 +222,37 @@ class BillReturnItem(Base):
     unit_price = Column(Float, nullable=False)
     buying_price = Column(Float, nullable=False)
     line_total = Column(Float, nullable=False)
+    category = Column(String(60), nullable=True)
+    original_worker_id = Column(Integer, nullable=True)
+    original_worker_name = Column(String(120), nullable=True)
 
     exchange_bill = relationship(
         "Bill",
         foreign_keys=[exchange_bill_id],
         back_populates="returned_items",
     )
+
+
+class YearlyReport(Base):
+    __tablename__ = "yearly_reports"
+    __table_args__ = (
+        UniqueConstraint("shop_id", "report_year", name="uq_shop_yearly_report"),
+    )
+
+    id = Column(Integer, primary_key=True)
+    shop_id = Column(
+        Integer,
+        ForeignKey("shops.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    report_year = Column(Integer, nullable=False)
+    summary_json = Column(Text, nullable=False)
+    generated_at = Column(String(100), nullable=False)
+    bill_number_from = Column(String(40), nullable=True)
+    bill_number_to = Column(String(40), nullable=True)
+
+    shop = relationship("ShopAccount", back_populates="yearly_reports")
 
 
 class AppSetting(Base):

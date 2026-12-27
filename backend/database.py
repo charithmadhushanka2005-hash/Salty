@@ -93,6 +93,42 @@ SAFE_COLUMN_MIGRATIONS: Sequence[Tuple[str, str, str, str]] = (
         "DOUBLE PRECISION DEFAULT 0.0",
         "REAL DEFAULT 0.0",
     ),
+    (
+        "shops",
+        "next_bill_seq",
+        "BIGINT DEFAULT 10001",
+        "BIGINT DEFAULT 10001",
+    ),
+    (
+        "shops",
+        "last_archived_year",
+        "INTEGER DEFAULT 0",
+        "INTEGER DEFAULT 0",
+    ),
+    (
+        "shops",
+        "last_rollover_check_date",
+        "VARCHAR(10)",
+        "VARCHAR(10)",
+    ),
+    (
+        "bill_return_items",
+        "category",
+        "VARCHAR(60)",
+        "VARCHAR(60)",
+    ),
+    (
+        "bill_return_items",
+        "original_worker_id",
+        "INTEGER",
+        "INTEGER",
+    ),
+    (
+        "bill_return_items",
+        "original_worker_name",
+        "VARCHAR(120)",
+        "VARCHAR(120)",
+    ),
 )
 DEFAULT_CATEGORY_MISSING_SQL = """
     SELECT EXISTS (
@@ -557,6 +593,7 @@ def run_safe_column_migrations(
 ) -> None:
     """Apply additive schema changes and null backfills in short autocommit calls."""
     allowed_tables = set(table_names) if table_names is not None else None
+    added_columns: set[Tuple[str, str]] = set()
     for table_name, column_name, postgres_type, sqlite_type in SAFE_COLUMN_MIGRATIONS:
         if allowed_tables is not None and table_name not in allowed_tables:
             continue
@@ -582,6 +619,7 @@ def run_safe_column_migrations(
             continue
         try:
             _execute_autocommit_with_retry(target_engine, statement)
+            added_columns.add((table_name, column_name))
         except OperationalError:
             refreshed_columns = {
                 column["name"]
@@ -589,6 +627,7 @@ def run_safe_column_migrations(
             }
             if column_name not in refreshed_columns:
                 raise
+            added_columns.add((table_name, column_name))
 
     non_exchange_condition = (
         "(is_exchange IS NULL OR is_exchange = FALSE)"
@@ -601,6 +640,12 @@ def run_safe_column_migrations(
             "SELECT EXISTS (SELECT 1 FROM shops WHERE card_commission_rate IS NULL)",
             "UPDATE shops SET card_commission_rate = 3.0 "
             "WHERE card_commission_rate IS NULL",
+        ),
+        (
+            "shops",
+            "SELECT EXISTS (SELECT 1 FROM shops WHERE last_archived_year IS NULL)",
+            "UPDATE shops SET last_archived_year = 0 "
+            "WHERE last_archived_year IS NULL",
         ),
         (
             "bills",
@@ -651,6 +696,64 @@ def run_safe_column_migrations(
             fetch_scalar=True,
         ):
             _execute_autocommit_with_retry(target_engine, statement)
+
+    if (allowed_tables is None or "shops" in allowed_tables) and inspect(
+        target_engine
+    ).has_table("shops"):
+        newly_added_seq = ("shops", "next_bill_seq") in added_columns
+        if newly_added_seq:
+            needs_seq_backfill = bool(
+                _execute_autocommit_with_retry(
+                    target_engine,
+                    "SELECT EXISTS (SELECT 1 FROM shops)",
+                    fetch_scalar=True,
+                )
+            )
+        else:
+            needs_seq_backfill = bool(
+                _execute_autocommit_with_retry(
+                    target_engine,
+                    "SELECT EXISTS (SELECT 1 FROM shops "
+                    "WHERE next_bill_seq IS NULL OR next_bill_seq < 10001)",
+                    fetch_scalar=True,
+                )
+            )
+        if needs_seq_backfill:
+            where_clause = (
+                ""
+                if newly_added_seq
+                else " WHERE shops.next_bill_seq IS NULL OR shops.next_bill_seq < 10001"
+            )
+            if inspect(target_engine).has_table("bills"):
+                if target_engine.dialect.name == "postgresql":
+                    seq_backfill_sql = (
+                        "UPDATE shops SET next_bill_seq = GREATEST("
+                        "COALESCE(("
+                        "SELECT MAX(CAST(SUBSTRING(bills.bill_number FROM 6) AS BIGINT)) + 1 "
+                        "FROM bills "
+                        "WHERE bills.shop_id = shops.id "
+                        "AND UPPER(bills.bill_number) ~ '^BILL-[0-9]{1,18}$'"
+                        "), 10001), 10001)"
+                        f"{where_clause}"
+                    )
+                else:
+                    seq_backfill_sql = (
+                        "UPDATE shops SET next_bill_seq = MAX("
+                        "COALESCE(("
+                        "SELECT MAX(CAST(SUBSTR(bills.bill_number, 6) AS INTEGER)) + 1 "
+                        "FROM bills "
+                        "WHERE bills.shop_id = shops.id "
+                        "AND LENGTH(bills.bill_number) BETWEEN 6 AND 23 "
+                        "AND UPPER(bills.bill_number) GLOB 'BILL-[0-9]*' "
+                        "AND SUBSTR(bills.bill_number, 6) NOT GLOB '*[^0-9]*'"
+                        "), 10001), 10001)"
+                        f"{where_clause}"
+                    )
+            else:
+                seq_backfill_sql = (
+                    f"UPDATE shops SET next_bill_seq = 10001{where_clause}"
+                )
+            _execute_autocommit_with_retry(target_engine, seq_backfill_sql)
 
 
 def _remove_redundant_single_column_indexes(target_engine) -> None:
