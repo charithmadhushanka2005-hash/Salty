@@ -339,3 +339,173 @@ class BackupRestoreResponse(BaseModel):
     restored_stock_items: int
     restored_bills: int
     restored_bill_items: int
+
+
+class YearlyReportListItem(BaseModel):
+    id: int
+    report_year: int
+    generated_at: str
+    bill_number_from: Optional[str] = None
+    bill_number_to: Optional[str] = None
+    total_archived_bills: int
+    net_profit: float
+    gross_income: float
+
+
+class YearlyReportMeta(BaseModel):
+    shop_name: str
+    owner_name: str
+    report_year: int
+    date_range: str
+    generated_at: str
+    bill_number_from: Optional[str] = None
+    bill_number_to: Optional[str] = None
+    total_archived_bills: int
+
+
+class YearlyExecutiveSummary(BaseModel):
+    total_bills: int
+    regular_bills: int
+    exchange_bills: int
+    net_units_sold: int
+    returned_units: int
+    gross_income: float
+    net_cogs: float
+    card_commission: float
+    net_profit: float
+    profit_margin_pct: float
+    avg_bill_value: float
+    unused_exchange_credit: float
+
+
+class YearlyPaymentBreakdown(BaseModel):
+    cash_bills: int
+    cash_total: float
+    card_bills: int
+    card_gross_total: float
+    card_commission_deducted: float
+    card_net_total: float
+    avg_card_commission_rate_pct: float
+    zero_pay_exchange_bills: int
+
+
+class YearlyMonthRow(BaseModel):
+    month: int
+    month_name: str
+    month_short: str
+    bills: int
+    regular_bills: int
+    exchange_bills: int
+    net_units: int
+    returned_units: int
+    gross_income: float
+    net_cogs: float
+    card_commission: float
+    net_profit: float
+    profit_margin_pct: float
+
+
+class YearlyMonthHighlight(BaseModel):
+    month: int
+    month_name: str
+    bills: int
+    gross_income: float
+    net_profit: float
+
+
+class YearlyMonthlyBreakdown(BaseModel):
+    months: List[YearlyMonthRow]
+    best_month: YearlyMonthHighlight
+    slowest_month: YearlyMonthHighlight
+
+
+class YearlyDayOfWeekRow(BaseModel):
+    day_index: int
+    day: str
+    bills: int
+    net_units: int
+    gross_income: float
+    net_profit: float
+
+
+class YearlyCategoryRow(BaseModel):
+    category: str
+    net_qty: int
+    revenue: float
+    share_pct: float
+    cogs: float
+    profit: float
+    margin_pct: float
+
+
+class YearlyProductRow(BaseModel):
+    item_code: str
+    item_name: str
+    category: str
+    sold_qty: int
+    returned_qty: int
+    net_qty: int
+    revenue: float
+    cogs: float
+    profit: float
+    margin_pct: float
+
+
+class YearlyWorkerRow(BaseModel):
+    worker_id: Optional[int] = None
+    worker_name: str
+    bills_handled: int
+    net_units: int
+    revenue: float
+    cogs: float
+    profit: float
+    share_pct: float
+
+
+class YearlyReturnedProductRow(BaseModel):
+    item_code: str
+    item_name: str
+    category: str
+    returned_qty: int
+    return_credit: float
+
+
+class YearlyReturnsSummary(BaseModel):
+    exchange_count: int
+    returned_units: int
+    return_credit_total: float
+    new_items_total: float
+    extra_paid_total: float
+    unused_credit_total: float
+    top_returned_products: List[YearlyReturnedProductRow]
+
+
+class YearlyStockCategoryRow(BaseModel):
+    category: str
+    skus: int
+    units: int
+    inventory_cost: float
+    out_of_stock_count: int
+
+
+class YearlyStockSnapshot(BaseModel):
+    total_skus: int
+    total_units: int
+    total_inventory_cost: float
+    out_of_stock_count: int
+    by_category: List[YearlyStockCategoryRow]
+
+
+class YearlyReportDetailResponse(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    meta: YearlyReportMeta
+    executive_summary: YearlyExecutiveSummary
+    payment_breakdown: YearlyPaymentBreakdown
+    monthly_breakdown: YearlyMonthlyBreakdown
+    day_of_week_pattern: List[YearlyDayOfWeekRow]
+    category_breakdown: List[YearlyCategoryRow]
+    product_breakdown: List[YearlyProductRow]
+    worker_breakdown: List[YearlyWorkerRow]
+    returns_summary: YearlyReturnsSummary
+    stock_snapshot: YearlyStockSnapshot

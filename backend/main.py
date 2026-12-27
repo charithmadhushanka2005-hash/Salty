@@ -5,7 +5,7 @@ import re
 from contextlib import asynccontextmanager
 from datetime import date, datetime, time as datetime_time, timedelta, timezone
 from pathlib import Path
-from typing import List
+from typing import List, Optional
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
 from fastapi.exceptions import RequestValidationError
@@ -71,6 +71,8 @@ from schemas import (
     WorkerCreate,
     WorkerResponse,
     WorkerUpdate,
+    YearlyReportDetailResponse,
+    YearlyReportListItem,
     normalize_item_code,
 )
 
@@ -80,6 +82,53 @@ MAX_BACKUP_BYTES = 10 * 1024 * 1024
 NEON_FREE_QUOTA_BYTES = 1024 * 1024 * 1024
 SRI_LANKA_TZ = timezone(timedelta(hours=5, minutes=30))
 RETURN_WINDOW_DAYS = 10
+MONTH_NAMES = (
+    (1, "January", "Jan"),
+    (2, "February", "Feb"),
+    (3, "March", "Mar"),
+    (4, "April", "Apr"),
+    (5, "May", "May"),
+    (6, "June", "Jun"),
+    (7, "July", "Jul"),
+    (8, "August", "Aug"),
+    (9, "September", "Sep"),
+    (10, "October", "Oct"),
+    (11, "November", "Nov"),
+    (12, "December", "Dec"),
+)
+WEEKDAY_NAMES = (
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+    "Sunday",
+)
+
+
+def get_sri_lanka_now() -> datetime:
+    """Return the current timezone-aware datetime in Sri Lanka time (UTC+05:30)."""
+    return datetime.now(SRI_LANKA_TZ)
+
+
+def parse_bill_datetime_sl(created_at: str) -> datetime:
+    """Safely parse an ISO timestamp (UTC, Z, +05:30, or naive) into UTC+05:30."""
+    raw = (created_at or "").strip()
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw):
+        return datetime.combine(
+            date.fromisoformat(raw), datetime_time.min, tzinfo=SRI_LANKA_TZ
+        )
+    normalized = raw[:-1] + "+00:00" if raw.endswith("Z") else raw
+    bill_dt = datetime.fromisoformat(normalized)
+    if bill_dt.tzinfo is None:
+        bill_dt = bill_dt.replace(tzinfo=timezone.utc)
+    return bill_dt.astimezone(SRI_LANKA_TZ)
+
+
+def round_currency(value: float) -> float:
+    rounded = round(float(value) + 1e-12, 2)
+    return 0.0 if rounded == 0.0 else rounded
 POSTGRES_TABLE_STORAGE_QUERY = """
     SELECT relname AS table_name,
            pg_total_relation_size(relid)::BIGINT AS size_bytes,
@@ -320,6 +369,7 @@ def login_shop(payload: ShopLoginRequest, db: Session = Depends(get_db)):
             status_code=status.HTTP_403_FORBIDDEN,
             detail="This shop account is inactive.",
         )
+    ensure_year_rollover(db, shop.id)
     return AuthResponse(
         access_token=create_access_token(shop),
         user=ShopUserResponse.model_validate(shop),
@@ -327,7 +377,11 @@ def login_shop(payload: ShopLoginRequest, db: Session = Depends(get_db)):
 
 
 @app.get("/api/auth/me", response_model=ShopUserResponse)
-def get_me(current_shop: ShopAccount = Depends(get_current_shop)):
+def get_me(
+    current_shop: ShopAccount = Depends(get_current_shop),
+    db: Session = Depends(get_db),
+):
+    ensure_year_rollover(db, current_shop.id)
     return current_shop
 
 
@@ -594,16 +648,8 @@ def next_item_code(db: Session, shop_id: int, category: str) -> str:
 
 
 def calculate_bill_days_ago(created_at_str: str) -> int:
-    normalized = (
-        created_at_str[:-1] + "+00:00"
-        if created_at_str.endswith("Z")
-        else created_at_str
-    )
-    bill_dt = datetime.fromisoformat(normalized)
-    if bill_dt.tzinfo is None:
-        bill_dt = bill_dt.replace(tzinfo=timezone.utc)
-    bill_dt_sl = bill_dt.astimezone(SRI_LANKA_TZ)
-    now_sl = datetime.now(SRI_LANKA_TZ)
+    bill_dt_sl = parse_bill_datetime_sl(created_at_str)
+    now_sl = get_sri_lanka_now()
     return (now_sl.date() - bill_dt_sl.date()).days
 
 
@@ -943,11 +989,904 @@ def allocate_next_bill_number(db: Session, shop_id: int) -> str:
     return f"BILL-{seq}"
 
 
+def _allocate_bill_item_commissions(bill: Bill) -> list[float]:
+    items = list(bill.items or [])
+    total_comm = float(bill.card_commission_amount or 0.0)
+    if bill.payment_method != "card" or total_comm <= 0.0 or not items:
+        return [0.0 for _ in items]
+    revenues = [float(item.selling_price) * int(item.quantity) for item in items]
+    total_rev = sum(revenues)
+    if total_rev <= 0.0:
+        return [0.0 for _ in items]
+    allocated = 0.0
+    allocations: list[float] = []
+    for idx, rev in enumerate(revenues):
+        if idx == len(revenues) - 1:
+            allocations.append(round_currency(total_comm - allocated))
+        else:
+            share = round_currency(total_comm * rev / total_rev)
+            allocated += share
+            allocations.append(share)
+    return allocations
+
+
+def _is_zero_breakdown_row(qty: int, revenue: float, cogs: float) -> bool:
+    return qty == 0 and abs(revenue) < 0.005 and abs(cogs) < 0.005
+
+
+def _backfill_return_snapshots_for_original_bills(
+    db: Session, shop_id: int, original_bill_ids: set[int]
+) -> None:
+    """Populate missing snapshot columns on surviving BillReturnItem rows before bill deletion."""
+    if not original_bill_ids:
+        return
+    pending_returns = (
+        db.query(BillReturnItem)
+        .filter(
+            BillReturnItem.shop_id == shop_id,
+            BillReturnItem.original_bill_id.in_(original_bill_ids),
+            or_(
+                BillReturnItem.category.is_(None),
+                BillReturnItem.category == "",
+                BillReturnItem.original_worker_id.is_(None),
+                BillReturnItem.original_worker_name.is_(None),
+                BillReturnItem.original_worker_name == "",
+            ),
+        )
+        .all()
+    )
+    if not pending_returns:
+        return
+
+    class _ReturnHolder:
+        def __init__(self, items: list[BillReturnItem]):
+            self.returned_items = items
+
+    enrichment = enrich_bill_return_items(
+        db, shop_id, [_ReturnHolder(pending_returns)]  # type: ignore[list-item]
+    )
+    for ret in pending_returns:
+        info = enrichment.get(ret.id, {})
+        if not (ret.category and ret.category.strip()):
+            cat_val = str(info.get("category") or "Uncategorized").strip()
+            ret.category = (cat_val or "Uncategorized")[:60]
+        if ret.original_worker_id is None and info.get("original_worker_id") is not None:
+            ret.original_worker_id = int(info["original_worker_id"])  # type: ignore[arg-type]
+        if not (ret.original_worker_name and ret.original_worker_name.strip()):
+            wname_val = str(info.get("original_worker_name") or "Unassigned").strip()
+            ret.original_worker_name = (wname_val or "Unassigned")[:120]
+    db.flush()
+
+
+def _build_yearly_report_summary(
+    db: Session,
+    shop: ShopAccount,
+    report_year: int,
+    year_bills: list[Bill],
+    generated_at_iso: str,
+) -> tuple[dict, Optional[str], Optional[str]]:
+    sorted_bills = sorted(
+        year_bills,
+        key=lambda b: (parse_bill_datetime_sl(b.created_at), b.id),
+    )
+    bill_number_from = (
+        sorted_bills[0].bill_number[:40] if sorted_bills else None
+    )
+    bill_number_to = (
+        sorted_bills[-1].bill_number[:40] if sorted_bills else None
+    )
+
+    enrichment = enrich_bill_return_items(db, shop.id, sorted_bills)
+    stock_items = (
+        db.query(StockItem)
+        .filter(StockItem.shop_id == shop.id)
+        .order_by(func.lower(StockItem.code))
+        .all()
+    )
+    shop_categories = (
+        db.query(ShopCategory)
+        .filter(ShopCategory.shop_id == shop.id)
+        .all()
+    )
+    known_workers = (
+        db.query(Worker)
+        .filter(Worker.shop_id == shop.id)
+        .all()
+    )
+
+    canonical_cat_by_lower: dict[str, str] = {}
+    cat_by_prefix: dict[str, str] = {}
+    for cat in shop_categories:
+        clean_cat = (cat.name or "").strip()
+        if not clean_cat:
+            continue
+        canonical_cat_by_lower[clean_cat.lower()] = clean_cat
+        prefix = (cat.code_prefix or "").strip().lower()
+        if prefix:
+            cat_by_prefix[prefix] = clean_cat
+
+    stock_by_code: dict[str, StockItem] = {
+        normalize_item_code(item.code): item for item in stock_items
+    }
+
+    def canonical_cat(raw_name: Optional[str], item_code: str = "") -> str:
+        cleaned = (raw_name or "").strip()
+        if cleaned and cleaned.lower() != "uncategorized":
+            return canonical_cat_by_lower.get(cleaned.lower(), cleaned)
+        norm_code = normalize_item_code(item_code)
+        if norm_code:
+            st = stock_by_code.get(norm_code)
+            if st and st.category and st.category.strip():
+                st_clean = st.category.strip()
+                return canonical_cat_by_lower.get(st_clean.lower(), st_clean)
+            if len(norm_code) >= 2 and norm_code[:2] in cat_by_prefix:
+                return cat_by_prefix[norm_code[:2]]
+        if cleaned:
+            return canonical_cat_by_lower.get(cleaned.lower(), cleaned)
+        return "Uncategorized"
+
+    # 1. Executive Summary & 2. Payment Breakdown
+    total_bills = len(sorted_bills)
+    regular_bills = sum(1 for b in sorted_bills if not b.is_exchange)
+    exchange_bills = total_bills - regular_bills
+
+    sold_units = 0
+    returned_units = 0
+    gross_income_raw = 0.0
+    cogs_raw = 0.0
+    card_commission_raw = 0.0
+    unused_credit_raw = 0.0
+
+    cash_bills_count = 0
+    cash_total_raw = 0.0
+    card_bills_count = 0
+    card_gross_raw = 0.0
+    card_comm_deducted_raw = 0.0
+    card_rates: list[float] = []
+    zero_pay_exchanges_count = 0
+
+    month_buckets = {
+        m_num: {
+            "month": m_num,
+            "month_name": m_name,
+            "month_short": m_short,
+            "bills": 0,
+            "regular_bills": 0,
+            "exchange_bills": 0,
+            "sold_units": 0,
+            "returned_units": 0,
+            "gross_income": 0.0,
+            "net_cogs": 0.0,
+            "card_commission": 0.0,
+        }
+        for m_num, m_name, m_short in MONTH_NAMES
+    }
+    dow_buckets = {
+        idx: {
+            "day_index": idx,
+            "day": day_name,
+            "bills": 0,
+            "net_units": 0,
+            "gross_income": 0.0,
+            "net_cogs": 0.0,
+            "card_commission": 0.0,
+        }
+        for idx, day_name in enumerate(WEEKDAY_NAMES)
+    }
+
+    category_buckets: dict[str, dict] = {}
+    product_buckets: dict[str, dict] = {}
+    worker_buckets: dict[str, dict] = {}
+    worker_key_by_name: dict[str, str] = {}
+    for w in known_workers:
+        w_clean = (w.name or "").strip()
+        if w_clean:
+            worker_key_by_name[w_clean.lower()] = f"id:{w.id}"
+
+    def get_worker_bucket(w_id: Optional[int], w_name: Optional[str]) -> dict:
+        clean_name = (w_name or "").strip() or "Unassigned"
+        norm_name = clean_name.lower()
+        if w_id is not None:
+            key = f"id:{w_id}"
+        else:
+            key = worker_key_by_name.get(norm_name, f"name:{norm_name}")
+        bucket = worker_buckets.get(key)
+        if bucket is None:
+            bucket = {
+                "key": key,
+                "worker_id": w_id,
+                "worker_name": clean_name,
+                "bills_handled": 0,
+                "net_units": 0,
+                "revenue": 0.0,
+                "cogs": 0.0,
+                "profit": 0.0,
+            }
+            worker_buckets[key] = bucket
+            if w_id is not None and norm_name not in worker_key_by_name:
+                worker_key_by_name[norm_name] = key
+        return bucket
+
+    return_credit_total_raw = 0.0
+    exchange_new_items_total_raw = 0.0
+    exchange_extra_paid_raw = 0.0
+    returned_product_buckets: dict[str, dict] = {}
+
+    for bill in sorted_bills:
+        bill_dt_sl = parse_bill_datetime_sl(bill.created_at)
+        bill_grand = float(bill.grand_total or 0.0)
+        bill_comm = (
+            float(bill.card_commission_amount or 0.0)
+            if bill.payment_method == "card"
+            else 0.0
+        )
+
+        gross_income_raw += bill_grand
+        card_commission_raw += bill_comm
+
+        is_zero_pay_exchange = bool(
+            bill.is_exchange and round_currency(bill_grand) == 0.0
+        )
+        if is_zero_pay_exchange:
+            zero_pay_exchanges_count += 1
+        elif bill.payment_method == "card":
+            card_bills_count += 1
+            card_gross_raw += bill_grand
+            card_comm_deducted_raw += bill_comm
+            card_rates.append(float(bill.card_commission_rate or 0.0))
+        else:
+            cash_bills_count += 1
+            cash_total_raw += bill_grand
+
+        if bill.is_exchange:
+            b_ret_credit = float(bill.return_credit_amount or 0.0)
+            b_new_total = float(bill.new_items_total or 0.0)
+            b_unused = max(0.0, b_ret_credit - b_new_total)
+            unused_credit_raw += b_unused
+            return_credit_total_raw += b_ret_credit
+            exchange_new_items_total_raw += b_new_total
+            exchange_extra_paid_raw += bill_grand
+
+        m_bucket = month_buckets[bill_dt_sl.month]
+        m_bucket["bills"] += 1
+        if bill.is_exchange:
+            m_bucket["exchange_bills"] += 1
+        else:
+            m_bucket["regular_bills"] += 1
+        m_bucket["gross_income"] += bill_grand
+        m_bucket["card_commission"] += bill_comm
+
+        d_bucket = dow_buckets[bill_dt_sl.weekday()]
+        d_bucket["bills"] += 1
+        d_bucket["gross_income"] += bill_grand
+        d_bucket["card_commission"] += bill_comm
+
+        item_commissions = _allocate_bill_item_commissions(bill)
+        bill_worker_keys: set[str] = set()
+
+        for idx, item in enumerate(bill.items or []):
+            qty = int(item.quantity)
+            line_rev = float(item.selling_price) * qty
+            line_cost = float(item.buying_price) * qty
+            line_comm = item_commissions[idx]
+            code_key = normalize_item_code(item.item_code)
+            cat_name = canonical_cat(item.category, code_key)
+
+            sold_units += qty
+            cogs_raw += line_cost
+            m_bucket["sold_units"] += qty
+            m_bucket["net_cogs"] += line_cost
+            d_bucket["net_units"] += qty
+            d_bucket["net_cogs"] += line_cost
+
+            cat_key = cat_name.lower()
+            c_bucket = category_buckets.get(cat_key)
+            if c_bucket is None:
+                c_bucket = {
+                    "category": cat_name,
+                    "net_qty": 0,
+                    "revenue": 0.0,
+                    "cogs": 0.0,
+                    "profit": 0.0,
+                }
+                category_buckets[cat_key] = c_bucket
+            c_bucket["net_qty"] += qty
+            c_bucket["revenue"] += line_rev
+            c_bucket["cogs"] += line_cost
+            c_bucket["profit"] += line_rev - line_cost - line_comm
+
+            p_bucket = product_buckets.get(code_key)
+            if p_bucket is None:
+                p_bucket = {
+                    "item_code": code_key or item.item_code,
+                    "item_name": item.item_name,
+                    "category": cat_name,
+                    "sold_qty": 0,
+                    "returned_qty": 0,
+                    "net_qty": 0,
+                    "revenue": 0.0,
+                    "cogs": 0.0,
+                    "profit": 0.0,
+                }
+                product_buckets[code_key] = p_bucket
+            p_bucket["sold_qty"] += qty
+            p_bucket["net_qty"] += qty
+            p_bucket["revenue"] += line_rev
+            p_bucket["cogs"] += line_cost
+            p_bucket["profit"] += line_rev - line_cost - line_comm
+
+            w_bucket = get_worker_bucket(item.worker_id, item.worker_name)
+            w_bucket["net_units"] += qty
+            w_bucket["revenue"] += line_rev
+            w_bucket["cogs"] += line_cost
+            w_bucket["profit"] += line_rev - line_cost - line_comm
+            bill_worker_keys.add(w_bucket["key"])
+
+        for ret in bill.returned_items or []:
+            r_qty = int(ret.quantity)
+            r_credit = (
+                float(ret.line_total)
+                if ret.line_total is not None
+                else float(ret.unit_price) * r_qty
+            )
+            r_cost = float(ret.buying_price) * r_qty
+            code_key = normalize_item_code(ret.item_code)
+            ret_info = enrichment.get(ret.id, {})
+            cat_name = canonical_cat(
+                str(ret_info.get("category") or ret.category or ""),
+                code_key,
+            )
+
+            returned_units += r_qty
+            cogs_raw -= r_cost
+            m_bucket["returned_units"] += r_qty
+            m_bucket["net_cogs"] -= r_cost
+            d_bucket["net_units"] -= r_qty
+            d_bucket["net_cogs"] -= r_cost
+
+            cat_key = cat_name.lower()
+            c_bucket = category_buckets.get(cat_key)
+            if c_bucket is None:
+                c_bucket = {
+                    "category": cat_name,
+                    "net_qty": 0,
+                    "revenue": 0.0,
+                    "cogs": 0.0,
+                    "profit": 0.0,
+                }
+                category_buckets[cat_key] = c_bucket
+            c_bucket["net_qty"] -= r_qty
+            c_bucket["revenue"] -= r_credit
+            c_bucket["cogs"] -= r_cost
+            c_bucket["profit"] -= r_credit - r_cost
+
+            p_bucket = product_buckets.get(code_key)
+            if p_bucket is None:
+                p_bucket = {
+                    "item_code": code_key or ret.item_code,
+                    "item_name": ret.item_name,
+                    "category": cat_name,
+                    "sold_qty": 0,
+                    "returned_qty": 0,
+                    "net_qty": 0,
+                    "revenue": 0.0,
+                    "cogs": 0.0,
+                    "profit": 0.0,
+                }
+                product_buckets[code_key] = p_bucket
+            elif (
+                p_bucket["category"] == "Uncategorized"
+                and cat_name != "Uncategorized"
+            ):
+                p_bucket["category"] = cat_name
+            p_bucket["returned_qty"] += r_qty
+            p_bucket["net_qty"] -= r_qty
+            p_bucket["revenue"] -= r_credit
+            p_bucket["cogs"] -= r_cost
+            p_bucket["profit"] -= r_credit - r_cost
+
+            orig_wid = ret_info.get("original_worker_id")
+            orig_wname = str(ret_info.get("original_worker_name") or "Unassigned")
+            w_bucket = get_worker_bucket(
+                int(orig_wid) if orig_wid is not None else None,
+                orig_wname,
+            )
+            w_bucket["net_units"] -= r_qty
+            w_bucket["revenue"] -= r_credit
+            w_bucket["cogs"] -= r_cost
+            w_bucket["profit"] -= r_credit - r_cost
+            bill_worker_keys.add(w_bucket["key"])
+
+            rp_bucket = returned_product_buckets.get(code_key)
+            if rp_bucket is None:
+                rp_bucket = {
+                    "item_code": code_key or ret.item_code,
+                    "item_name": ret.item_name,
+                    "category": cat_name,
+                    "returned_qty": 0,
+                    "return_credit": 0.0,
+                }
+                returned_product_buckets[code_key] = rp_bucket
+            rp_bucket["returned_qty"] += r_qty
+            rp_bucket["return_credit"] += r_credit
+
+        for w_key in bill_worker_keys:
+            worker_buckets[w_key]["bills_handled"] += 1
+
+    net_units_sold = sold_units - returned_units
+    gross_income = round_currency(gross_income_raw)
+    net_cogs = round_currency(cogs_raw)
+    card_commission = round_currency(card_commission_raw)
+    net_profit = round_currency(gross_income - net_cogs - card_commission)
+    profit_margin_pct = (
+        round_currency((net_profit / gross_income) * 100.0)
+        if gross_income > 0.0
+        else 0.0
+    )
+    avg_bill_value = (
+        round_currency(gross_income / total_bills) if total_bills > 0 else 0.0
+    )
+    unused_exchange_credit = round_currency(unused_credit_raw)
+
+    card_gross_total = round_currency(card_gross_raw)
+    card_comm_deducted = round_currency(card_comm_deducted_raw)
+    if card_gross_total > 0.0:
+        avg_card_rate = round_currency(
+            (card_comm_deducted / card_gross_total) * 100.0
+        )
+    elif card_rates:
+        avg_card_rate = round_currency(sum(card_rates) / len(card_rates))
+    else:
+        avg_card_rate = 0.0
+
+    # 3. Monthly Breakdown
+    months_rows: list[dict] = []
+    for m_num, _, _ in MONTH_NAMES:
+        mb = month_buckets[m_num]
+        m_gross = round_currency(mb["gross_income"])
+        m_cogs = round_currency(mb["net_cogs"])
+        m_comm = round_currency(mb["card_commission"])
+        m_profit = round_currency(m_gross - m_cogs - m_comm)
+        m_margin = (
+            round_currency((m_profit / m_gross) * 100.0)
+            if m_gross > 0.0
+            else 0.0
+        )
+        months_rows.append(
+            {
+                "month": mb["month"],
+                "month_name": mb["month_name"],
+                "month_short": mb["month_short"],
+                "bills": mb["bills"],
+                "regular_bills": mb["regular_bills"],
+                "exchange_bills": mb["exchange_bills"],
+                "net_units": mb["sold_units"] - mb["returned_units"],
+                "returned_units": mb["returned_units"],
+                "gross_income": m_gross,
+                "net_cogs": m_cogs,
+                "card_commission": m_comm,
+                "net_profit": m_profit,
+                "profit_margin_pct": m_margin,
+            }
+        )
+    active_months = [m for m in months_rows if m["bills"] > 0]
+    best_pool = active_months if active_months else months_rows
+    best_m = max(
+        best_pool,
+        key=lambda m: (m["gross_income"], m["net_profit"], m["bills"]),
+    )
+    slow_pool = active_months if len(active_months) >= 2 else months_rows
+    slow_m = min(
+        slow_pool,
+        key=lambda m: (m["gross_income"], m["net_profit"], m["bills"]),
+    )
+
+    # 4. Day-of-week Pattern (Monday-Sunday)
+    dow_rows: list[dict] = []
+    for idx in range(7):
+        dbk = dow_buckets[idx]
+        d_gross = round_currency(dbk["gross_income"])
+        d_cogs = round_currency(dbk["net_cogs"])
+        d_comm = round_currency(dbk["card_commission"])
+        d_profit = round_currency(d_gross - d_cogs - d_comm)
+        dow_rows.append(
+            {
+                "day_index": idx,
+                "day": dbk["day"],
+                "bills": dbk["bills"],
+                "net_units": dbk["net_units"],
+                "gross_income": d_gross,
+                "net_profit": d_profit,
+            }
+        )
+
+    # 5. Category Breakdown
+    filtered_cats = []
+    for entry in category_buckets.values():
+        rev = round_currency(entry["revenue"])
+        cgs = round_currency(entry["cogs"])
+        prf = round_currency(entry["profit"])
+        if _is_zero_breakdown_row(entry["net_qty"], rev, cgs):
+            continue
+        filtered_cats.append(
+            {
+                "category": entry["category"],
+                "net_qty": entry["net_qty"],
+                "revenue": rev,
+                "cogs": cgs,
+                "profit": prf,
+            }
+        )
+    cat_rev_denom = sum(c["revenue"] for c in filtered_cats)
+    category_rows = [
+        {
+            "category": c["category"],
+            "net_qty": c["net_qty"],
+            "revenue": c["revenue"],
+            "share_pct": (
+                round_currency((c["revenue"] / cat_rev_denom) * 100.0)
+                if cat_rev_denom > 0.0
+                else 0.0
+            ),
+            "cogs": c["cogs"],
+            "profit": c["profit"],
+            "margin_pct": (
+                round_currency((c["profit"] / c["revenue"]) * 100.0)
+                if c["revenue"] > 0.0
+                else 0.0
+            ),
+        }
+        for c in sorted(
+            filtered_cats,
+            key=lambda x: (-x["net_qty"], -x["revenue"], x["category"].lower()),
+        )
+    ]
+
+    # 6. Product Breakdown (ranked best-selling first; omit exact-zero rows; keep cross-year negatives)
+    product_rows = []
+    for entry in product_buckets.values():
+        rev = round_currency(entry["revenue"])
+        cgs = round_currency(entry["cogs"])
+        prf = round_currency(entry["profit"])
+        if _is_zero_breakdown_row(entry["net_qty"], rev, cgs):
+            continue
+        product_rows.append(
+            {
+                "item_code": entry["item_code"],
+                "item_name": entry["item_name"],
+                "category": entry["category"],
+                "sold_qty": entry["sold_qty"],
+                "returned_qty": entry["returned_qty"],
+                "net_qty": entry["net_qty"],
+                "revenue": rev,
+                "cogs": cgs,
+                "profit": prf,
+                "margin_pct": (
+                    round_currency((prf / rev) * 100.0) if rev > 0.0 else 0.0
+                ),
+            }
+        )
+    product_rows.sort(
+        key=lambda x: (-x["net_qty"], -x["revenue"], x["item_code"])
+    )
+
+    # 7. Worker Breakdown (net of returns credited/debited to original seller)
+    filtered_workers = []
+    for entry in worker_buckets.values():
+        rev = round_currency(entry["revenue"])
+        cgs = round_currency(entry["cogs"])
+        prf = round_currency(entry["profit"])
+        if _is_zero_breakdown_row(entry["net_units"], rev, cgs):
+            continue
+        filtered_workers.append(
+            {
+                "worker_id": entry["worker_id"],
+                "worker_name": entry["worker_name"],
+                "bills_handled": entry["bills_handled"],
+                "net_units": entry["net_units"],
+                "revenue": rev,
+                "cogs": cgs,
+                "profit": prf,
+            }
+        )
+    worker_rows = [
+        {
+            **w,
+            "share_pct": (
+                round_currency((w["revenue"] / gross_income) * 100.0)
+                if gross_income > 0.0
+                else 0.0
+            ),
+        }
+        for w in sorted(
+            filtered_workers,
+            key=lambda x: (-x["revenue"], -x["net_units"], x["worker_name"].lower()),
+        )
+    ]
+
+    # 8. Returns Summary
+    top_returned = [
+        {
+            "item_code": rp["item_code"],
+            "item_name": rp["item_name"],
+            "category": rp["category"],
+            "returned_qty": rp["returned_qty"],
+            "return_credit": round_currency(rp["return_credit"]),
+        }
+        for rp in sorted(
+            returned_product_buckets.values(),
+            key=lambda x: (-x["returned_qty"], -x["return_credit"], x["item_code"]),
+        )[:10]
+    ]
+
+    # 9. Stock Snapshot (buying_price * quantity only; StockItem has no catalog selling price)
+    stock_cat_buckets: dict[str, dict] = {}
+    for st in stock_items:
+        st_cat = canonical_cat(st.category, st.code)
+        st_key = st_cat.lower()
+        sb = stock_cat_buckets.get(st_key)
+        if sb is None:
+            sb = {
+                "category": st_cat,
+                "skus": 0,
+                "units": 0,
+                "inventory_cost": 0.0,
+                "out_of_stock_count": 0,
+            }
+            stock_cat_buckets[st_key] = sb
+        qty = int(st.quantity)
+        sb["skus"] += 1
+        sb["units"] += qty
+        sb["inventory_cost"] += float(st.buying_price) * qty
+        if qty <= 0:
+            sb["out_of_stock_count"] += 1
+
+    stock_by_cat_rows = [
+        {
+            "category": sb["category"],
+            "skus": sb["skus"],
+            "units": sb["units"],
+            "inventory_cost": round_currency(sb["inventory_cost"]),
+            "out_of_stock_count": sb["out_of_stock_count"],
+        }
+        for sb in sorted(
+            stock_cat_buckets.values(),
+            key=lambda x: (-x["inventory_cost"], -x["units"], x["category"].lower()),
+        )
+    ]
+
+    summary = {
+        "meta": {
+            "shop_name": shop.shop_name,
+            "owner_name": shop.owner_name,
+            "report_year": report_year,
+            "date_range": f"{report_year}-01-01 to {report_year}-12-31",
+            "generated_at": generated_at_iso,
+            "bill_number_from": bill_number_from,
+            "bill_number_to": bill_number_to,
+            "total_archived_bills": total_bills,
+        },
+        "executive_summary": {
+            "total_bills": total_bills,
+            "regular_bills": regular_bills,
+            "exchange_bills": exchange_bills,
+            "net_units_sold": net_units_sold,
+            "returned_units": returned_units,
+            "gross_income": gross_income,
+            "net_cogs": net_cogs,
+            "card_commission": card_commission,
+            "net_profit": net_profit,
+            "profit_margin_pct": profit_margin_pct,
+            "avg_bill_value": avg_bill_value,
+            "unused_exchange_credit": unused_exchange_credit,
+        },
+        "payment_breakdown": {
+            "cash_bills": cash_bills_count,
+            "cash_total": round_currency(cash_total_raw),
+            "card_bills": card_bills_count,
+            "card_gross_total": card_gross_total,
+            "card_commission_deducted": card_comm_deducted,
+            "card_net_total": round_currency(card_gross_total - card_comm_deducted),
+            "avg_card_commission_rate_pct": avg_card_rate,
+            "zero_pay_exchange_bills": zero_pay_exchanges_count,
+        },
+        "monthly_breakdown": {
+            "months": months_rows,
+            "best_month": {
+                "month": best_m["month"],
+                "month_name": best_m["month_name"],
+                "bills": best_m["bills"],
+                "gross_income": best_m["gross_income"],
+                "net_profit": best_m["net_profit"],
+            },
+            "slowest_month": {
+                "month": slow_m["month"],
+                "month_name": slow_m["month_name"],
+                "bills": slow_m["bills"],
+                "gross_income": slow_m["gross_income"],
+                "net_profit": slow_m["net_profit"],
+            },
+        },
+        "day_of_week_pattern": dow_rows,
+        "category_breakdown": category_rows,
+        "product_breakdown": product_rows,
+        "worker_breakdown": worker_rows,
+        "returns_summary": {
+            "exchange_count": exchange_bills,
+            "returned_units": returned_units,
+            "return_credit_total": round_currency(return_credit_total_raw),
+            "new_items_total": round_currency(exchange_new_items_total_raw),
+            "extra_paid_total": round_currency(exchange_extra_paid_raw),
+            "unused_credit_total": unused_exchange_credit,
+            "top_returned_products": top_returned,
+        },
+        "stock_snapshot": {
+            "total_skus": len(stock_items),
+            "total_units": sum(int(st.quantity) for st in stock_items),
+            "total_inventory_cost": round_currency(
+                sum(float(st.buying_price) * int(st.quantity) for st in stock_items)
+            ),
+            "out_of_stock_count": sum(
+                1 for st in stock_items if int(st.quantity) <= 0
+            ),
+            "by_category": stock_by_cat_rows,
+        },
+    }
+    return summary, bill_number_from, bill_number_to
+
+
+def ensure_year_rollover(db: Session, shop_id: int) -> None:
+    """Lazy per-shop year-end archival and rolling 10-day prior-year bill purge."""
+    now_sl = get_sri_lanka_now()
+    today_sl = now_sl.date()
+    today_sl_str = today_sl.isoformat()
+    current_year = today_sl.year
+
+    # O(1) Fast-Exit: zero bill scans once today's check has completed
+    shop_cached = db.get(ShopAccount, shop_id)
+    if shop_cached is None:
+        return
+    if shop_cached.last_rollover_check_date == today_sl_str:
+        return
+
+    try:
+        shop = (
+            db.query(ShopAccount)
+            .populate_existing()
+            .filter(ShopAccount.id == shop_id)
+            .with_for_update()
+            .first()
+        )
+        if shop is None:
+            return
+        if shop.last_rollover_check_date == today_sl_str:
+            return
+
+        last_archived = int(shop.last_archived_year or 0)
+        bill_timestamps = (
+            db.query(Bill.id, Bill.created_at)
+            .filter(Bill.shop_id == shop_id)
+            .all()
+        )
+
+        prior_bill_ids_by_year: dict[int, list[int]] = {}
+        purge_bill_ids: list[int] = []
+        all_prior_bill_ids: set[int] = set()
+
+        for bill_id, created_at_str in bill_timestamps:
+            bill_date_sl = parse_bill_datetime_sl(created_at_str).date()
+            if bill_date_sl.year < current_year:
+                all_prior_bill_ids.add(bill_id)
+                if bill_date_sl.year > last_archived:
+                    prior_bill_ids_by_year.setdefault(bill_date_sl.year, []).append(
+                        bill_id
+                    )
+                if (today_sl - bill_date_sl).days > RETURN_WINDOW_DAYS:
+                    purge_bill_ids.append(bill_id)
+
+        # Backfill snapshots on any surviving BillReturnItem referencing prior-year bills before deletion
+        if all_prior_bill_ids:
+            _backfill_return_snapshots_for_original_bills(
+                db, shop_id, all_prior_bill_ids
+            )
+
+        # Step A — Archive completed prior calendar year(s)
+        if not all_prior_bill_ids and last_archived < current_year - 1:
+            shop.last_archived_year = current_year - 1
+        elif prior_bill_ids_by_year:
+            generated_at_iso = now_sl.isoformat()
+            for year_y in sorted(prior_bill_ids_by_year.keys()):
+                y_ids = prior_bill_ids_by_year[year_y]
+                year_bills = (
+                    db.query(Bill)
+                    .options(
+                        selectinload(Bill.items),
+                        selectinload(Bill.returned_items),
+                    )
+                    .filter(Bill.shop_id == shop_id, Bill.id.in_(y_ids))
+                    .all()
+                )
+                if not year_bills:
+                    continue
+                existing_report = (
+                    db.query(YearlyReport.id)
+                    .filter(
+                        YearlyReport.shop_id == shop_id,
+                        YearlyReport.report_year == year_y,
+                    )
+                    .first()
+                )
+                if existing_report is None:
+                    summary_dict, bill_from, bill_to = _build_yearly_report_summary(
+                        db, shop, year_y, year_bills, generated_at_iso
+                    )
+                    try:
+                        with db.begin_nested():
+                            db.add(
+                                YearlyReport(
+                                    shop_id=shop_id,
+                                    report_year=year_y,
+                                    summary_json=json.dumps(
+                                        summary_dict, ensure_ascii=False
+                                    ),
+                                    generated_at=generated_at_iso,
+                                    bill_number_from=bill_from,
+                                    bill_number_to=bill_to,
+                                )
+                            )
+                            db.flush()
+                    except IntegrityError:
+                        pass
+                shop.last_archived_year = max(
+                    int(shop.last_archived_year or 0), year_y
+                )
+            if int(shop.last_archived_year or 0) < current_year - 1:
+                shop.last_archived_year = current_year - 1
+
+        # Step B — Rolling 10-day purge (prior-year bills ONLY)
+        if purge_bill_ids:
+            _backfill_return_snapshots_for_original_bills(
+                db, shop_id, set(purge_bill_ids)
+            )
+            db.query(BillReturnItem).filter(
+                BillReturnItem.shop_id == shop_id,
+                BillReturnItem.exchange_bill_id.in_(purge_bill_ids),
+            ).delete(synchronize_session=False)
+            db.query(BillReturnItem).filter(
+                BillReturnItem.shop_id == shop_id,
+                BillReturnItem.original_bill_id.in_(purge_bill_ids),
+            ).update(
+                {BillReturnItem.original_bill_id: None},
+                synchronize_session=False,
+            )
+            db.query(Bill).filter(
+                Bill.shop_id == shop_id,
+                Bill.original_bill_id.in_(purge_bill_ids),
+            ).update(
+                {Bill.original_bill_id: None},
+                synchronize_session=False,
+            )
+            db.query(BillItem).filter(
+                BillItem.bill_id.in_(purge_bill_ids)
+            ).delete(synchronize_session=False)
+            db.query(Bill).filter(
+                Bill.shop_id == shop_id,
+                Bill.id.in_(purge_bill_ids),
+            ).delete(synchronize_session=False)
+
+        shop.last_rollover_check_date = today_sl_str
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+
+
 @app.get("/api/stock", response_model=List[StockResponse])
 def list_stock(
     current_shop: ShopAccount = Depends(get_current_shop),
     db: Session = Depends(get_db),
 ):
+    ensure_year_rollover(db, current_shop.id)
     return (
         db.query(StockItem)
         .filter(StockItem.shop_id == current_shop.id)
@@ -1180,6 +2119,7 @@ def delete_worker(
 
 @app.get("/api/bills", response_model=List[BillResponse])
 def list_bills(
+    year: Optional[int] = Query(default=None, ge=1970, le=9999),
     days: int | None = Query(default=None, ge=1, le=3650),
     start_date: str | None = Query(default=None),
     end_date: str | None = Query(default=None),
@@ -1188,6 +2128,13 @@ def list_bills(
     current_shop: ShopAccount = Depends(get_current_shop),
     db: Session = Depends(get_db),
 ):
+    if year is not None and (
+        days is not None or start_date is not None or end_date is not None
+    ):
+        raise HTTPException(
+            status_code=422,
+            detail="Use only one of year, days, or a start_date/end_date range.",
+        )
     if days is not None and (start_date is not None or end_date is not None):
         raise HTTPException(
             status_code=422,
@@ -1199,29 +2146,162 @@ def list_bills(
             detail="start_date and end_date must be provided together.",
         )
 
-    query = db.query(Bill).filter(Bill.shop_id == current_shop.id)
-    if days is not None:
-        cutoff = datetime.now(timezone.utc) - timedelta(days=days)
-        query = query.filter(Bill.created_at >= cutoff.isoformat())
+    ensure_year_rollover(db, current_shop.id)
+
+    start_bound: Optional[datetime] = None
+    end_bound: Optional[datetime] = None
+    end_inclusive = False
+
+    if year is not None:
+        start_bound = datetime(year, 1, 1, 0, 0, 0, tzinfo=SRI_LANKA_TZ)
+        end_bound = datetime(year, 12, 31, 23, 59, 59, 999999, tzinfo=SRI_LANKA_TZ)
+        end_inclusive = True
+    elif days is not None:
+        cutoff_sl_date = get_sri_lanka_now().date() - timedelta(days=days)
+        start_bound = datetime.combine(
+            cutoff_sl_date, datetime_time.min, tzinfo=SRI_LANKA_TZ
+        )
     elif start_date is not None and end_date is not None:
         start_bound = parse_bill_date_bound(start_date, is_end=False)
         end_bound = parse_bill_date_bound(end_date, is_end=True)
         if start_bound >= end_bound:
             raise HTTPException(status_code=422, detail="end_date must be later than start_date.")
-        query = query.filter(
-            Bill.created_at >= start_bound.isoformat(),
-            Bill.created_at < end_bound.isoformat(),
-        )
 
-    bills = (
-        query.options(selectinload(Bill.items), selectinload(Bill.returned_items))
-        .order_by(Bill.created_at.desc(), Bill.id.desc())
-        .offset(offset)
-        .limit(limit)
+    candidate_query = db.query(Bill.id, Bill.created_at).filter(
+        Bill.shop_id == current_shop.id
+    )
+    if start_bound is not None:
+        coarse_start = (start_bound - timedelta(days=2)).strftime("%Y-%m-%d")
+        candidate_query = candidate_query.filter(Bill.created_at >= coarse_start)
+    if end_bound is not None:
+        coarse_end = (end_bound + timedelta(days=3)).strftime("%Y-%m-%d")
+        candidate_query = candidate_query.filter(Bill.created_at < coarse_end)
+
+    matched_pairs: list[tuple[datetime, int]] = []
+    for bill_id, created_at_str in candidate_query.all():
+        bill_dt_sl = parse_bill_datetime_sl(created_at_str)
+        if start_bound is not None and bill_dt_sl < start_bound:
+            continue
+        if end_bound is not None:
+            if end_inclusive and bill_dt_sl > end_bound:
+                continue
+            if not end_inclusive and bill_dt_sl >= end_bound:
+                continue
+        matched_pairs.append((bill_dt_sl, bill_id))
+
+    matched_pairs.sort(key=lambda pair: (pair[0], pair[1]), reverse=True)
+    paged_ids = [bill_id for _, bill_id in matched_pairs[offset : offset + limit]]
+    if not paged_ids:
+        return []
+
+    loaded_bills = (
+        db.query(Bill)
+        .options(selectinload(Bill.items), selectinload(Bill.returned_items))
+        .filter(Bill.shop_id == current_shop.id, Bill.id.in_(paged_ids))
         .all()
     )
+    bill_by_id = {bill.id: bill for bill in loaded_bills}
+    bills = [bill_by_id[bid] for bid in paged_ids if bid in bill_by_id]
     enrichment = enrich_bill_return_items(db, current_shop.id, bills)
     return [serialize_bill(bill, enrichment) for bill in bills]
+
+
+@app.get("/api/yearly-reports", response_model=List[YearlyReportListItem])
+def list_yearly_reports(
+    current_shop: ShopAccount = Depends(get_current_shop),
+    db: Session = Depends(get_db),
+):
+    ensure_year_rollover(db, current_shop.id)
+    reports = (
+        db.query(YearlyReport)
+        .filter(YearlyReport.shop_id == current_shop.id)
+        .order_by(YearlyReport.report_year.desc(), YearlyReport.id.desc())
+        .all()
+    )
+    items: list[YearlyReportListItem] = []
+    for report in reports:
+        try:
+            parsed = json.loads(report.summary_json)
+        except (ValueError, TypeError):
+            parsed = {}
+        meta = parsed.get("meta") if isinstance(parsed, dict) else {}
+        exec_sum = (
+            parsed.get("executive_summary") if isinstance(parsed, dict) else {}
+        )
+        meta = meta if isinstance(meta, dict) else {}
+        exec_sum = exec_sum if isinstance(exec_sum, dict) else {}
+        items.append(
+            YearlyReportListItem(
+                id=report.id,
+                report_year=report.report_year,
+                generated_at=report.generated_at,
+                bill_number_from=report.bill_number_from,
+                bill_number_to=report.bill_number_to,
+                total_archived_bills=int(
+                    meta.get(
+                        "total_archived_bills",
+                        exec_sum.get("total_bills", 0),
+                    )
+                ),
+                net_profit=float(exec_sum.get("net_profit", 0.0)),
+                gross_income=float(exec_sum.get("gross_income", 0.0)),
+            )
+        )
+    return items
+
+
+@app.get(
+    "/api/yearly-reports/{year}",
+    response_model=YearlyReportDetailResponse,
+)
+def get_yearly_report(
+    year: int,
+    current_shop: ShopAccount = Depends(get_current_shop),
+    db: Session = Depends(get_db),
+):
+    ensure_year_rollover(db, current_shop.id)
+    report = (
+        db.query(YearlyReport)
+        .filter(
+            YearlyReport.shop_id == current_shop.id,
+            YearlyReport.report_year == year,
+        )
+        .first()
+    )
+    if report is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Yearly report for {year} was not found.",
+        )
+    return YearlyReportDetailResponse.model_validate_json(report.summary_json)
+
+
+@app.delete(
+    "/api/yearly-reports/{year}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+def delete_yearly_report(
+    year: int,
+    current_shop: ShopAccount = Depends(get_current_shop),
+    db: Session = Depends(get_db),
+):
+    ensure_year_rollover(db, current_shop.id)
+    report = (
+        db.query(YearlyReport)
+        .filter(
+            YearlyReport.shop_id == current_shop.id,
+            YearlyReport.report_year == year,
+        )
+        .first()
+    )
+    if report is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Yearly report for {year} was not found.",
+        )
+    db.delete(report)
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @app.get("/api/bills/return-lookup/{bill_number_input}", response_model=ReturnLookupResponse)
@@ -1230,6 +2310,7 @@ def lookup_bill_for_return(
     current_shop: ShopAccount = Depends(get_current_shop),
     db: Session = Depends(get_db),
 ):
+    ensure_year_rollover(db, current_shop.id)
     digits = parse_bill_number_digits(bill_number_input)
     target = f"BILL-{digits}"
     bill = (
@@ -1303,6 +2384,7 @@ def create_exchange_bill(
     current_shop: ShopAccount = Depends(get_current_shop),
     db: Session = Depends(get_db),
 ):
+    ensure_year_rollover(db, current_shop.id)
     if not payload.returned_items:
         raise HTTPException(
             status_code=400,
@@ -1580,7 +2662,7 @@ def create_exchange_bill(
             payment_method=payment_method,
             card_commission_rate=card_commission_rate,
             card_commission_amount=card_commission_amount,
-            created_at=datetime.now(timezone.utc).isoformat(),
+            created_at=get_sri_lanka_now().astimezone(timezone.utc).isoformat(),
             grand_total=extra_to_pay,
             is_exchange=True,
             original_bill_id=original_bill.id,
@@ -1670,6 +2752,7 @@ def create_bill(
     current_shop: ShopAccount = Depends(get_current_shop),
     db: Session = Depends(get_db),
 ):
+    ensure_year_rollover(db, current_shop.id)
     try:
         requested: dict[int, int] = {}
         stock_by_code: dict[str, StockItem] = {}
@@ -1734,7 +2817,7 @@ def create_bill(
             payment_method=payload.payment_method,
             card_commission_rate=card_commission_rate,
             card_commission_amount=card_commission_amount,
-            created_at=datetime.now(timezone.utc).isoformat(),
+            created_at=get_sri_lanka_now().astimezone(timezone.utc).isoformat(),
             grand_total=total_amount,
             is_exchange=False,
             return_credit_amount=0.0,
@@ -1775,6 +2858,7 @@ def update_bill(
     current_shop: ShopAccount = Depends(get_current_shop),
     db: Session = Depends(get_db),
 ):
+    ensure_year_rollover(db, current_shop.id)
     try:
         bill = (
             db.query(Bill)
@@ -1788,6 +2872,11 @@ def update_bill(
         )
         if bill is None:
             raise HTTPException(status_code=404, detail="Bill not found.")
+        if parse_bill_datetime_sl(bill.created_at).date().year < get_sri_lanka_now().date().year:
+            raise HTTPException(
+                status_code=400,
+                detail="Cannot edit a bill from an archived previous year. Use the Return / Exchange flow instead.",
+            )
         if bill.is_exchange:
             raise HTTPException(
                 status_code=400,
