@@ -7058,3 +7058,611 @@ select:focus {
     margin-left: 0;
   }
 }
+
+/* =====================================================================
+   Step 3B: Compact Returns/Exchange Lookup Card & Centered Popup Modal
+   Strictly scoped under .exchange-lookup-* and .exchange-modal-*
+   ===================================================================== */
+.exchange-lookup-card {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 20px 22px;
+  background: var(--color-surface) !important;
+  border: 1px solid var(--color-border) !important;
+  border-radius: 12px;
+}
+
+.exchange-lookup-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.exchange-lookup-header h2 {
+  margin: 0;
+  color: var(--color-text);
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.exchange-lookup-header p {
+  margin: 3px 0 0;
+  color: var(--color-muted);
+  font-size: 13px;
+}
+
+.exchange-lookup-icon {
+  color: var(--color-accent) !important;
+  background: var(--color-accent-soft) !important;
+  border: 1px solid rgba(255, 176, 0, 0.3);
+}
+
+.exchange-lookup-policy-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--color-accent-soft);
+  border: 1px solid rgba(255, 176, 0, 0.36);
+  color: var(--color-accent);
+  font-size: 11.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.exchange-lookup-form-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.exchange-lookup-prefix-wrap {
+  flex: 1 1 240px;
+  display: flex;
+  align-items: center;
+  height: 46px;
+  border: 1px solid var(--color-border);
+  border-radius: 9px;
+  background: var(--color-surface-input);
+  overflow: hidden;
+  transition: border-color 130ms ease;
+}
+
+.exchange-lookup-prefix-wrap:focus-within {
+  border-color: var(--color-accent);
+}
+
+.exchange-lookup-prefix {
+  padding: 0 12px;
+  line-height: 46px;
+  color: var(--color-muted);
+  background: var(--color-surface-raised);
+  border-right: 1px solid var(--color-border);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+}
+
+.exchange-lookup-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 46px;
+  min-height: 46px;
+  padding: 0 14px;
+  border: 0;
+  background: transparent;
+  color: var(--color-text);
+  font-size: 15px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.exchange-lookup-input::placeholder {
+  color: var(--color-subtle);
+  font-weight: 400;
+}
+
+.exchange-lookup-input:focus {
+  outline: none;
+}
+
+.exchange-lookup-find-btn {
+  flex: 0 0 auto;
+  min-height: 46px;
+  padding: 0 22px;
+  border: 1px solid var(--color-accent) !important;
+  border-radius: 9px;
+  background: var(--color-accent) !important;
+  color: var(--color-accent-text) !important;
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background-color 130ms ease, border-color 130ms ease;
+}
+
+.exchange-lookup-find-btn:hover:not(:disabled) {
+  background: var(--color-accent-hover) !important;
+  border-color: var(--color-accent-hover) !important;
+}
+
+.exchange-lookup-find-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.exchange-lookup-error {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: rgba(248, 113, 113, 0.12);
+  border: 1px solid rgba(248, 113, 113, 0.36);
+  color: var(--color-red);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+/* Return / Exchange Popup Modal */
+.exchange-modal-backdrop {
+  position: fixed;
+  z-index: 48;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(10, 10, 12, 0.84);
+}
+
+.exchange-modal {
+  display: flex;
+  flex-direction: column;
+  width: min(940px, 100%);
+  max-height: 90vh;
+  overflow: hidden;
+  border: 1px solid var(--color-border);
+  border-radius: 14px;
+  background: var(--color-surface);
+  box-shadow: 0 20px 56px rgba(0, 0, 0, 0.55);
+}
+
+.exchange-modal-header {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 18px 22px;
+  border-bottom: 1px solid var(--color-border);
+  background: var(--color-surface);
+}
+
+.exchange-modal-heading {
+  min-width: 0;
+}
+
+.exchange-modal-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+}
+
+.exchange-modal-title-row h2 {
+  margin: 0;
+  color: var(--color-text);
+  font-size: 18px;
+  font-weight: 750;
+}
+
+.exchange-modal-bill-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 6px;
+  background: var(--color-surface-raised);
+  border: 1px solid var(--color-border);
+  color: var(--color-accent);
+  font-size: 12.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.exchange-modal-eligible-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(52, 211, 153, 0.14);
+  border: 1px solid rgba(52, 211, 153, 0.35);
+  color: var(--color-green);
+  font-size: 11.5px;
+  font-weight: 700;
+}
+
+.exchange-modal-subtitle {
+  margin: 6px 0 0;
+  color: var(--color-muted);
+  font-size: 12.5px;
+}
+
+.exchange-modal-close {
+  flex: 0 0 40px;
+  width: 40px;
+  height: 40px;
+  border: 1px solid var(--color-border);
+  border-radius: 9px;
+  background: var(--color-surface-raised);
+  color: var(--color-text-soft);
+  font-size: 22px;
+  line-height: 1;
+  cursor: pointer;
+  transition: border-color 130ms ease, color 130ms ease;
+}
+
+.exchange-modal-close:hover:not(:disabled) {
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+}
+
+.exchange-modal-body {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: 18px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  background: var(--color-app);
+}
+
+.exchange-modal-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 18px;
+  border: 1px solid var(--color-border);
+  border-radius: 12px;
+  background: var(--color-surface);
+}
+
+.exchange-modal-section-title {
+  margin: 0;
+  color: var(--color-text);
+  font-size: 14.5px;
+  font-weight: 700;
+}
+
+.exchange-modal-table th {
+  background: var(--color-surface-input) !important;
+  color: var(--color-muted) !important;
+  border-color: var(--color-border) !important;
+}
+
+.exchange-modal-table td {
+  color: var(--color-text-soft) !important;
+  border-color: var(--color-border) !important;
+}
+
+.exchange-modal-selected-tag {
+  color: var(--color-green);
+  font-weight: 700;
+}
+
+.exchange-modal-select-btn {
+  min-height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: 7px;
+  background: var(--color-surface-raised);
+  color: var(--color-text);
+  font-size: 12.5px;
+  font-weight: 650;
+  cursor: pointer;
+  transition: border-color 130ms ease, background-color 130ms ease, color 130ms ease;
+}
+
+.exchange-modal-select-btn:hover:not(:disabled) {
+  border-color: var(--color-accent);
+  background: var(--color-accent);
+  color: var(--color-accent-text);
+}
+
+.exchange-modal-select-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.exchange-modal-add-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.exchange-modal-input {
+  height: 44px;
+  min-height: 44px;
+  padding: 0 12px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  background: var(--color-surface-input);
+  color: var(--color-text);
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  transition: border-color 130ms ease;
+}
+
+.exchange-modal-input:focus {
+  outline: none;
+  border-color: var(--color-accent);
+}
+
+.exchange-modal-code-input {
+  flex: 1 1 150px;
+  min-width: 120px;
+}
+
+.exchange-modal-qty-input {
+  flex: 0 0 88px;
+  width: 88px;
+  text-align: center;
+}
+
+.exchange-modal-price-wrap {
+  flex: 1 1 150px;
+  min-width: 135px;
+  display: flex;
+  align-items: center;
+  height: 44px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  background: var(--color-surface-input);
+  overflow: hidden;
+  transition: border-color 130ms ease;
+}
+
+.exchange-modal-price-wrap:focus-within {
+  border-color: var(--color-accent);
+}
+
+.exchange-modal-price-prefix {
+  padding: 0 10px;
+  line-height: 44px;
+  color: var(--color-muted);
+  background: var(--color-surface-raised);
+  border-right: 1px solid var(--color-border);
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
+.exchange-modal-price-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 44px;
+  padding: 0 10px;
+  border: 0;
+  background: transparent;
+  color: var(--color-text);
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+
+.exchange-modal-price-input:focus {
+  outline: none;
+}
+
+.exchange-modal-secondary-btn {
+  flex: 0 0 auto;
+  min-height: 44px;
+  padding: 0 16px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: 8px;
+  background: var(--color-surface-raised);
+  color: var(--color-text);
+  font-size: 13.5px;
+  font-weight: 650;
+  cursor: pointer;
+  transition: border-color 130ms ease, color 130ms ease, background-color 130ms ease;
+}
+
+.exchange-modal-secondary-btn:hover {
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+}
+
+.exchange-modal-remove-btn {
+  width: 36px;
+  height: 36px;
+  border: 1px solid rgba(248, 113, 113, 0.48);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--color-red);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color 130ms ease, border-color 130ms ease;
+}
+
+.exchange-modal-remove-btn:hover {
+  background: rgba(248, 113, 113, 0.14);
+  border-color: var(--color-red);
+}
+
+.exchange-modal-stock-hint {
+  margin: 0;
+  color: var(--color-green);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.exchange-modal-subtotal {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px;
+  margin-top: 8px;
+  border-radius: 8px;
+  background: var(--color-surface-input);
+  border: 1px solid var(--color-border);
+  color: var(--color-muted);
+  font-size: 13.5px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.exchange-modal-subtotal strong {
+  color: var(--color-text);
+  font-size: 15px;
+}
+
+.exchange-modal-credit {
+  color: var(--color-green) !important;
+  font-variant-numeric: tabular-nums;
+}
+
+.exchange-modal-breakdown {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 16px;
+  border-radius: 10px;
+  background: var(--color-surface-input);
+  border: 1px solid var(--color-border);
+}
+
+.exchange-modal-summary-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: var(--color-muted);
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+
+.exchange-modal-summary-row strong {
+  color: var(--color-text);
+}
+
+.exchange-modal-total-row {
+  padding-top: 10px;
+  border-top: 1px solid var(--color-border);
+  color: var(--color-text);
+  font-size: 16px;
+  font-weight: 750;
+}
+
+.exchange-modal-total-row strong {
+  color: var(--color-accent);
+  font-size: 18px;
+}
+
+.exchange-modal-no-refund {
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: rgba(255, 176, 0, 0.12);
+  border: 1px solid rgba(255, 176, 0, 0.36);
+  color: var(--color-accent);
+  font-size: 12.5px;
+  font-weight: 650;
+}
+
+.exchange-modal-checkout-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+@media (max-width: 640px) {
+  .exchange-modal-checkout-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.exchange-modal-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  color: var(--color-muted);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.exchange-modal-optional {
+  margin-left: 4px;
+  color: var(--color-subtle);
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.exchange-modal-zero-note {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: rgba(52, 211, 153, 0.1);
+  border: 1px solid rgba(52, 211, 153, 0.3);
+  color: var(--color-green);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.exchange-modal-commission-note {
+  margin: 0;
+  color: var(--color-muted);
+  font-size: 12px;
+}
+
+.exchange-modal-footer {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+  padding: 14px 22px;
+  border-top: 1px solid var(--color-border);
+  background: var(--color-surface);
+}
+
+.exchange-modal-cancel-btn {
+  min-height: 46px;
+  padding: 0 20px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: 9px;
+  background: var(--color-surface-raised);
+  color: var(--color-text);
+  font-size: 14px;
+  font-weight: 650;
+  cursor: pointer;
+  transition: border-color 130ms ease, color 130ms ease;
+}
+
+.exchange-modal-cancel-btn:hover:not(:disabled) {
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+}
+
+.exchange-modal-complete-btn {
+  min-height: 46px;
+  padding: 0 24px;
+  border: 1px solid var(--color-accent);
+  border-radius: 9px;
+  background: var(--color-accent);
+  color: var(--color-accent-text);
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background-color 130ms ease, border-color 130ms ease;
+}
+
+.exchange-modal-complete-btn:hover:not(:disabled) {
+  background: var(--color-accent-hover);
+  border-color: var(--color-accent-hover);
+}
+
+.exchange-modal-complete-btn:disabled,
+.exchange-modal-cancel-btn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
