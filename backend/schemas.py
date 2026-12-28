@@ -235,6 +235,18 @@ class SubscriptionFeaturesResponse(BaseModel):
     bank_commission: bool
     pdf_full_suite: bool
     backup_restore: bool
+    custom_bill_footer: bool
+
+
+class ReceiptSettingsResponse(BaseModel):
+    bill_footer_text: str = ""
+    effective_bill_footer_text: str
+    bill_footer_align: Literal["left", "center"] = "center"
+    barcode_label_note: str = ""
+    effective_barcode_label_note: str = ""
+    barcode_label_note_bold: bool = False
+    barcode_label_note_uppercase: bool = False
+    default_bill_footer_text: str
 
 
 class SubscriptionUsageResponse(BaseModel):
@@ -270,6 +282,7 @@ class ShopUserResponse(BaseModel):
     card_commission_rate: float
     brand_logo_data_url: Optional[str] = None
     subscription: Optional[ShopSubscriptionResponse] = None
+    receipt_settings: Optional[ReceiptSettingsResponse] = None
 
 
 class OwnerVerifySudoRequest(BaseModel):
@@ -296,6 +309,46 @@ class OwnerLogoUpdateRequest(BaseModel):
 
 class OwnerLogoResponse(BaseModel):
     brand_logo_data_url: Optional[str] = None
+
+
+class OwnerReceiptSettingsUpdateRequest(BaseModel):
+    bill_footer_text: Optional[str] = ""
+    bill_footer_align: Literal["left", "center"] = "center"
+    barcode_label_note: Optional[str] = ""
+    barcode_label_note_bold: bool = False
+    barcode_label_note_uppercase: bool = False
+
+    @field_validator("bill_footer_text", mode="before")
+    @classmethod
+    def normalize_bill_footer_text(cls, value: Optional[str]) -> str:
+        if value is None:
+            return ""
+        if not isinstance(value, str):
+            raise ValueError("Bill footer text must be a string.")
+        normalized = value.replace("\r\n", "\n").replace("\r", "\n")
+        cleaned = "\n".join(line.rstrip() for line in normalized.split("\n")).strip()
+        if len(cleaned) > 400:
+            raise ValueError("Bill footer text must not exceed 400 characters.")
+        return cleaned
+
+    @field_validator("bill_footer_align", mode="before")
+    @classmethod
+    def normalize_bill_footer_align(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value.strip().lower()
+        return value
+
+    @field_validator("barcode_label_note", mode="before")
+    @classmethod
+    def normalize_barcode_label_note(cls, value: Optional[str]) -> str:
+        if value is None:
+            return ""
+        if not isinstance(value, str):
+            raise ValueError("Barcode label note must be a string.")
+        cleaned = re.sub(r"\s+", " ", value).strip()
+        if len(cleaned) > 32:
+            raise ValueError("Barcode label note must not exceed 32 characters.")
+        return cleaned
 
 
 class ShopSettingsUpdate(BaseModel):

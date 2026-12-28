@@ -183,6 +183,36 @@ SAFE_COLUMN_MIGRATIONS: Sequence[Tuple[str, str, str, str]] = (
         "TEXT",
         "TEXT",
     ),
+    (
+        "shops",
+        "bill_footer_text",
+        "TEXT",
+        "TEXT",
+    ),
+    (
+        "shops",
+        "bill_footer_align",
+        "VARCHAR(10) DEFAULT 'center'",
+        "VARCHAR(10) DEFAULT 'center'",
+    ),
+    (
+        "shops",
+        "barcode_label_note",
+        "VARCHAR(40)",
+        "VARCHAR(40)",
+    ),
+    (
+        "shops",
+        "barcode_label_note_bold",
+        "BOOLEAN DEFAULT FALSE",
+        "BOOLEAN DEFAULT 0",
+    ),
+    (
+        "shops",
+        "barcode_label_note_uppercase",
+        "BOOLEAN DEFAULT FALSE",
+        "BOOLEAN DEFAULT 0",
+    ),
 )
 DEFAULT_CATEGORY_MISSING_SQL = """
     SELECT EXISTS (

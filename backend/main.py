@@ -61,6 +61,7 @@ from plan_config import (
     extract_item_code_prefix,
     get_effective_limits,
     get_effective_status,
+    get_shop_receipt_settings_payload,
     get_shop_subscription_payload,
     normalize_utc_datetime,
     require_feature,
@@ -87,8 +88,10 @@ from schemas import (
     OwnerLogoResponse,
     OwnerLogoUpdateRequest,
     OwnerOkResponse,
+    OwnerReceiptSettingsUpdateRequest,
     OwnerVerifySudoRequest,
     OwnerVerifySudoResponse,
+    ReceiptSettingsResponse,
     RestockRequest,
     ReturnLookupItem,
     ReturnLookupResponse,
@@ -281,10 +284,11 @@ async def coded_http_exception_handler(_request: Request, exc: CodedHTTPExceptio
 
 
 def serialize_shop_user(db: Session, shop: ShopAccount) -> ShopUserResponse:
-    """Serialize ShopAccount with its subscription payload (without admin_note)."""
+    """Serialize ShopAccount with its subscription and receipt settings payloads."""
     subscription_data = get_shop_subscription_payload(
         db, shop, include_admin_note=False
     )
+    receipt_settings_data = get_shop_receipt_settings_payload(shop)
     return ShopUserResponse(
         id=shop.id,
         shop_name=shop.shop_name,
@@ -294,6 +298,7 @@ def serialize_shop_user(db: Session, shop: ShopAccount) -> ShopUserResponse:
         card_commission_rate=shop.card_commission_rate,
         brand_logo_data_url=shop.brand_logo_data_url,
         subscription=ShopSubscriptionResponse.model_validate(subscription_data),
+        receipt_settings=ReceiptSettingsResponse.model_validate(receipt_settings_data),
     )
 
 
@@ -665,6 +670,34 @@ def delete_owner_logo(
     db.commit()
     db.refresh(current_shop)
     return OwnerLogoResponse(brand_logo_data_url=None)
+
+
+@app.get("/api/owner/receipt-settings", response_model=ReceiptSettingsResponse)
+def get_owner_receipt_settings(
+    current_shop: ShopAccount = Depends(require_read_access),
+):
+    return ReceiptSettingsResponse.model_validate(
+        get_shop_receipt_settings_payload(current_shop)
+    )
+
+
+@app.put("/api/owner/receipt-settings", response_model=ReceiptSettingsResponse)
+def update_owner_receipt_settings(
+    payload: OwnerReceiptSettingsUpdateRequest,
+    current_shop: ShopAccount = Depends(require_owner_unlock_write),
+    db: Session = Depends(get_db),
+):
+    require_feature(current_shop, "custom_bill_footer")
+    current_shop.bill_footer_text = payload.bill_footer_text or None
+    current_shop.bill_footer_align = payload.bill_footer_align
+    current_shop.barcode_label_note = payload.barcode_label_note or None
+    current_shop.barcode_label_note_bold = payload.barcode_label_note_bold
+    current_shop.barcode_label_note_uppercase = payload.barcode_label_note_uppercase
+    db.commit()
+    db.refresh(current_shop)
+    return ReceiptSettingsResponse.model_validate(
+        get_shop_receipt_settings_payload(current_shop)
+    )
 
 
 @app.get("/api/categories", response_model=List[CategoryResponse])

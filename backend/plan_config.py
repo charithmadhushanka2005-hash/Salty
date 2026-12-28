@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 
 TRIAL_DAYS = 30
+DEFAULT_BILL_FOOTER_TEXT = "Thank you for shopping with us!"
 VALID_PLANS = ("mini", "medium", "large")
 VALID_ACCESS_STATUSES = ("active", "suspended")
 FEATURE_KEYS = (
@@ -19,6 +20,7 @@ FEATURE_KEYS = (
     "bank_commission",
     "pdf_full_suite",
     "backup_restore",
+    "custom_bill_footer",
 )
 
 PLAN_CONFIG: Dict[str, Dict[str, Any]] = {
@@ -34,6 +36,7 @@ PLAN_CONFIG: Dict[str, Dict[str, Any]] = {
             "bank_commission": False,
             "pdf_full_suite": False,
             "backup_restore": False,
+            "custom_bill_footer": False,
         },
     },
     "medium": {
@@ -48,6 +51,7 @@ PLAN_CONFIG: Dict[str, Dict[str, Any]] = {
             "bank_commission": True,
             "pdf_full_suite": True,
             "backup_restore": True,
+            "custom_bill_footer": True,
         },
     },
     "large": {
@@ -62,6 +66,7 @@ PLAN_CONFIG: Dict[str, Dict[str, Any]] = {
             "bank_commission": True,
             "pdf_full_suite": True,
             "backup_restore": True,
+            "custom_bill_footer": True,
         },
     },
 }
@@ -74,6 +79,9 @@ FEATURE_LOCKED_MESSAGES: Dict[str, str] = {
     "bank_commission": "Bank commission settings require the Medium Scale plan or higher.",
     "pdf_full_suite": "Full PDF report suite requires the Medium Scale plan or higher.",
     "backup_restore": "Backup restore requires the Medium Scale plan or higher.",
+    "custom_bill_footer": (
+        "Custom bill footer and barcode sticker note require the Medium Scale plan or higher."
+    ),
 }
 
 SUSPENDED_MESSAGE = (
@@ -163,6 +171,34 @@ def get_effective_features(shop: Any) -> Dict[str, bool]:
     if getattr(shop, "role", None) == "host":
         return {key: True for key in FEATURE_KEYS}
     return dict(PLAN_CONFIG[get_shop_plan_key(shop)]["features"])
+
+
+def get_shop_receipt_settings_payload(shop: Any) -> Dict[str, Any]:
+    """Resolve raw and effective receipt footer / barcode sticker note settings for a shop."""
+    can_customize = bool(get_effective_features(shop).get("custom_bill_footer", False))
+    raw_footer = getattr(shop, "bill_footer_text", None) or ""
+    trimmed_footer = raw_footer.strip()
+    raw_align = (getattr(shop, "bill_footer_align", None) or "center").strip().lower()
+    normalized_align = raw_align if raw_align in ("left", "center") else "center"
+    raw_note = getattr(shop, "barcode_label_note", None) or ""
+    trimmed_note = raw_note.strip()
+    note_bold = bool(getattr(shop, "barcode_label_note_bold", False))
+    note_uppercase = bool(getattr(shop, "barcode_label_note_uppercase", False))
+
+    return {
+        "bill_footer_text": raw_footer,
+        "effective_bill_footer_text": (
+            trimmed_footer
+            if can_customize and trimmed_footer
+            else DEFAULT_BILL_FOOTER_TEXT
+        ),
+        "bill_footer_align": normalized_align if can_customize else "center",
+        "barcode_label_note": raw_note,
+        "effective_barcode_label_note": trimmed_note if can_customize else "",
+        "barcode_label_note_bold": note_bold if can_customize else False,
+        "barcode_label_note_uppercase": note_uppercase if can_customize else False,
+        "default_bill_footer_text": DEFAULT_BILL_FOOTER_TEXT,
+    }
 
 
 def get_effective_status(shop: Any, now: Optional[datetime] = None) -> str:
