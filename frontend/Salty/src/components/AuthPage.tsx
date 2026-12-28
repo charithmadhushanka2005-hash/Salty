@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react'
 import * as api from '../api'
+import { PLAN_CATALOG, SUPPORT_CONTACT } from '../constants/contact'
 import type { AuthResponse } from '../types'
 
 interface AuthPageProps {
@@ -313,18 +314,19 @@ export default function AuthPage({
               </div>
               <div className="welcome-pricing-grid">
                 <article className="welcome-price-card">
-                  <h3>Mini Scale Shop</h3>
+                  <h3>{PLAN_CATALOG.mini.fullName}</h3>
                   <p className="welcome-price-desc">For small kiosks &amp; single-register shops</p>
                   <div className="welcome-price-amount">
-                    <strong>LKR 3,500</strong>
-                    <span>/month</span>
+                    <strong>{PLAN_CATALOG.mini.price}</strong>
+                    <span>{PLAN_CATALOG.mini.period}</span>
                   </div>
                   <ul className="welcome-price-features">
-                    <li><CheckIcon /> 1 Register</li>
-                    <li><CheckIcon /> Up to 500 Items</li>
-                    <li><CheckIcon /> 3 Workers</li>
-                    <li><CheckIcon /> Sales &amp; Billing</li>
-                    <li><CheckIcon /> Daily Reports</li>
+                    <li><CheckIcon /> {PLAN_CATALOG.mini.workersLimit}</li>
+                    <li><CheckIcon /> {PLAN_CATALOG.mini.categoryLimit}</li>
+                    <li><CheckIcon /> Core LKR billing &amp; receipts</li>
+                    <li><CheckIcon /> Low-stock alerts (1–20 units)</li>
+                    <li><CheckIcon /> Daily dashboard analytics</li>
+                    <li><CheckIcon /> Bill &amp; Daily/Period PDFs</li>
                   </ul>
                   <button type="button" className="welcome-btn-outline welcome-btn-full" onClick={() => openAuth('register')}>
                     Get Started
@@ -333,37 +335,38 @@ export default function AuthPage({
 
                 <article className="welcome-price-card is-popular">
                   <span className="welcome-popular-ribbon">POPULAR</span>
-                  <h3>Medium Scale Shop</h3>
+                  <h3>{PLAN_CATALOG.medium.fullName}</h3>
                   <p className="welcome-price-desc">For busy clothing stores &amp; retail outlets</p>
                   <div className="welcome-price-amount">
-                    <strong>LKR 9,900</strong>
-                    <span>/month</span>
+                    <strong>{PLAN_CATALOG.medium.price}</strong>
+                    <span>{PLAN_CATALOG.medium.period}</span>
                   </div>
                   <ul className="welcome-price-features">
-                    <li><CheckIcon /> Unlimited Billing</li>
-                    <li><CheckIcon /> Up to 2,500 Items</li>
-                    <li><CheckIcon /> 10 Workers</li>
-                    <li><CheckIcon /> Profit &amp; Loss Analytics</li>
-                    <li><CheckIcon /> Low Stock Alerts</li>
+                    <li><CheckIcon /> {PLAN_CATALOG.medium.workersLimit}</li>
+                    <li><CheckIcon /> {PLAN_CATALOG.medium.categoryLimit}</li>
+                    <li><CheckIcon /> Full analytics (Daily / Monthly / Yearly)</li>
+                    <li><CheckIcon /> 10-day Returns &amp; Exchange</li>
+                    <li><CheckIcon /> Bank Commission tracker</li>
+                    <li><CheckIcon /> All PDFs &amp; Backup Restore</li>
                     <li><CheckIcon /> Owner Sudo Security</li>
-                    <li><CheckIcon /> 10-Day Returns</li>
                   </ul>
+                  <p className="welcome-trial-note"><em>Includes 1-month free trial on signup.</em></p>
                   <button type="button" className="welcome-btn-primary welcome-btn-full" onClick={() => openAuth('register')}>
                     Try for Free
                   </button>
                 </article>
 
                 <article className="welcome-price-card">
-                  <h3>Large Scale Shop</h3>
+                  <h3>{PLAN_CATALOG.large.fullName}</h3>
                   <p className="welcome-price-desc">For multi-register showrooms &amp; multi-branch operations</p>
                   <div className="welcome-price-amount">
-                    <strong>Contact Us</strong>
+                    <strong>{PLAN_CATALOG.large.price}</strong>
                   </div>
                   <ul className="welcome-price-features">
-                    <li><CheckIcon /> Custom Migration</li>
-                    <li><CheckIcon /> Unlimited Items &amp; Workers</li>
-                    <li><CheckIcon /> Multi-Branch Tracking</li>
-                    <li><CheckIcon /> Priority Onboarding</li>
+                    <li><CheckIcon /> {PLAN_CATALOG.large.workersLimit}</li>
+                    <li><CheckIcon /> {PLAN_CATALOG.large.categoryLimit}</li>
+                    <li><CheckIcon /> All Medium Scale features</li>
+                    <li><CheckIcon /> Custom overrides &amp; priority support</li>
                   </ul>
                   <button type="button" className="welcome-btn-outline welcome-btn-full" onClick={() => scrollToSection('contact')}>
                     Contact Us
@@ -392,10 +395,10 @@ export default function AuthPage({
             <div className="welcome-footer-col">
               <h4>Contact Details</h4>
               <ul>
-                <li><strong>Phone &amp; WhatsApp:</strong> +94 77 123 4567</li>
-                <li><strong>Email:</strong> support@saltypos.lk</li>
-                <li><strong>Address:</strong> Colombo, Sri Lanka</li>
-                <li><strong>Hours:</strong> Mon - Sat: 8:30 AM - 6:30 PM</li>
+                <li><strong>Phone &amp; WhatsApp:</strong> {SUPPORT_CONTACT.phone}</li>
+                <li><strong>Email:</strong> {SUPPORT_CONTACT.email}</li>
+                <li><strong>Address:</strong> {SUPPORT_CONTACT.address}</li>
+                <li><strong>Hours:</strong> {SUPPORT_CONTACT.hours}</li>
               </ul>
             </div>
 
@@ -406,7 +409,7 @@ export default function AuthPage({
                 <li><button type="button" onClick={() => scrollToSection('purchasing')}>Pricing</button></li>
                 <li><button type="button" onClick={() => openAuth('login')}>Sign In</button></li>
                 <li><button type="button" onClick={() => openAuth('register')}>Create Shop</button></li>
-                <li><a href="https://wa.me/94771234567" target="_blank" rel="noreferrer">WhatsApp Support</a></li>
+                <li><a href={SUPPORT_CONTACT.whatsappUrl} target="_blank" rel="noreferrer">WhatsApp Support</a></li>
               </ul>
               <button
                 type="button"

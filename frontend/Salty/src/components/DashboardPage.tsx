@@ -2,7 +2,9 @@ import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent 
 import * as api from '../api'
 import BillReceipt from './BillReceipt'
 import YearlyReportBanner from './YearlyReportBanner'
-import type { Bill, ShopCategory, StockItem, Worker } from '../types'
+import type { Bill, ShopCategory, ShopSubscription, StockItem, Worker } from '../types'
+import { hasFeature } from '../utils/planAccess'
+import type { UpgradePromptContext } from './UpgradeModal'
 import {
   billItemCommissions,
   billReturnedCost,
@@ -29,6 +31,9 @@ interface DashboardPageProps {
   bills: Bill[]
   workers: Worker[]
   categories: ShopCategory[]
+  subscription?: ShopSubscription | null
+  isReadOnly?: boolean
+  onOpenUpgrade: (prompt: UpgradePromptContext) => void
   onRefresh: () => Promise<void>
 }
 
@@ -322,10 +327,19 @@ export default function DashboardPage({
   bills,
   workers,
   categories: shopCategories,
+  subscription = null,
+  isReadOnly = false,
+  onOpenUpgrade,
   onRefresh,
 }: DashboardPageProps) {
+  const extendedPeriodsAllowed = hasFeature(subscription, 'dashboard_extended_periods')
+  const bankCommissionAllowed = hasFeature(subscription, 'bank_commission')
+  const pdfFullSuiteAllowed = hasFeature(subscription, 'pdf_full_suite')
+  const backupRestoreAllowed = hasFeature(subscription, 'backup_restore')
+
   const [initialDate] = useState(() => new Date())
   const [perspective, setPerspective] = useState<Perspective>('daily')
+  const activePerspective: Perspective = extendedPeriodsAllowed ? perspective : 'daily'
   const [selectedDate, setSelectedDate] = useState(() => api.getSriLankaDateKey(initialDate))
   const [selectedMonth, setSelectedMonth] = useState(() => api.getSriLankaMonthKey(initialDate))
   const [selectedYear, setSelectedYear] = useState(() => String(api.getCurrentSriLankaYear(initialDate)))
@@ -359,16 +373,16 @@ export default function DashboardPage({
   }, [cardCommissionRate])
 
   const range = useMemo(
-    () => getRange(perspective, activeDate, activeMonth, activeYear),
-    [perspective, activeDate, activeMonth, activeYear],
+    () => getRange(activePerspective, activeDate, activeMonth, activeYear),
+    [activePerspective, activeDate, activeMonth, activeYear],
   )
   const previousRange = useMemo(
-    () => getPreviousRange(perspective, activeDate, activeMonth, activeYear),
-    [perspective, activeDate, activeMonth, activeYear],
+    () => getPreviousRange(activePerspective, activeDate, activeMonth, activeYear),
+    [activePerspective, activeDate, activeMonth, activeYear],
   )
   const previousRangeInArchivedPriorYear = previousRange.startYear < currentSLYear
   const fetchQuery = useMemo(() => {
-    if (perspective === 'yearly') {
+    if (activePerspective === 'yearly') {
       const targetYear = Number(activeYear)
       return {
         key: `year:${targetYear}`,
@@ -386,7 +400,7 @@ export default function DashboardPage({
       key: `range:${startIso}|${endIso}`,
       params: { startDate: startIso, endDate: endIso } as const,
     }
-  }, [activeYear, currentSLYear, perspective, previousRange.start, range.end, range.startYear])
+  }, [activeYear, currentSLYear, activePerspective, previousRange.start, range.end, range.startYear])
   const periodBillQueryKey = fetchQuery.key
   useEffect(() => {
     const controller = new AbortController()
@@ -433,8 +447,8 @@ export default function DashboardPage({
     previousRangeInArchivedPriorYear && previousBills.length === 0
   const totals = useMemo(() => computeTotalsForBills(periodBills), [periodBills])
   const chartPoints = useMemo(
-    () => makeChartPoints(periodBills, perspective, activeMonth, activeYear),
-    [periodBills, perspective, activeMonth, activeYear],
+    () => makeChartPoints(periodBills, activePerspective, activeMonth, activeYear),
+    [periodBills, activePerspective, activeMonth, activeYear],
   )
   const products = useMemo(
     () => [...productTotalsForBills(periodBills, stock, shopCategories).values()]
@@ -523,19 +537,20 @@ export default function DashboardPage({
     0,
   )
   const netBankPayout = cardSales - totals.bankCommission
-  const selectedPeriodLabel = perspective === 'daily'
+  const selectedPeriodLabel = activePerspective === 'daily'
     ? new Date(`${activeDate}T00:00:00`).toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })
-    : perspective === 'monthly'
+    : activePerspective === 'monthly'
       ? new Date(`${activeMonth}-01T00:00:00`).toLocaleDateString(undefined, { month: 'long', year: 'numeric' })
       : activeYear
-  const chartDescription = perspective === 'daily'
+  const chartDescription = activePerspective === 'daily'
     ? 'Sales by hour'
-    : perspective === 'monthly'
+    : activePerspective === 'monthly'
       ? 'Sales by day'
       : 'Sales by month'
 
   async function handleSaveCommissionRate(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    if (isReadOnly || !bankCommissionAllowed) return
     const rate = Number(commissionRateInput)
     if (!Number.isFinite(rate) || rate < 0 || rate > 100) {
       setCommissionRateError('Enter a commission rate from 0 to 100%.')
@@ -563,7 +578,7 @@ export default function DashboardPage({
     setDownloadingPdf(true)
     try {
       const { formatPdfMoney, generateBrandedPdf } = await import('../utils/pdfExport')
-      const periodName = perspective[0].toUpperCase() + perspective.slice(1)
+      const periodName = activePerspective[0].toUpperCase() + activePerspective.slice(1)
       const productBreakdown = [...productTotalsForBills(periodBills, stock, shopCategories).values()]
         .sort((a, b) => b.quantity - a.quantity || b.income - a.income)
       const categoryBreakdown = categoryTotalsForBills(periodBills, stock, shopCategories)
@@ -714,6 +729,14 @@ export default function DashboardPage({
   }
 
   async function handleDownloadFullStore() {
+    if (!pdfFullSuiteAllowed) {
+      onOpenUpgrade({
+        title: 'Full Store PDF requires Medium Scale',
+        description: 'Complete Store Records PDF export is available on Medium Scale and Large Scale plans. Daily & Period PDFs stay unlocked.',
+        requiredPlan: 'medium',
+      })
+      return
+    }
     setDownloadingPdf(true)
     try {
       const { formatPdfMoney, generateBrandedPdf } = await import('../utils/pdfExport')
@@ -933,6 +956,19 @@ export default function DashboardPage({
   async function handleRestoreBackup(event: ChangeEvent<HTMLInputElement>) {
     const file = event.currentTarget.files?.[0]
     if (!file) return
+    if (isReadOnly) {
+      if (backupFileInput.current) backupFileInput.current.value = ''
+      return
+    }
+    if (!backupRestoreAllowed) {
+      if (backupFileInput.current) backupFileInput.current.value = ''
+      onOpenUpgrade({
+        title: 'Backup Restore requires Medium Scale',
+        description: 'Restoring JSON backups is included in Medium Scale and Large Scale plans.',
+        requiredPlan: 'medium',
+      })
+      return
+    }
 
     setRestoringBackup(true)
     setBackupMessage('')
@@ -977,10 +1013,11 @@ export default function DashboardPage({
           </button>
           <button
             type="button"
-            className="button button-backup"
+            className={`button button-backup ${!pdfFullSuiteAllowed ? 'sub-locked-btn' : ''}`}
             onClick={handleDownloadFullStore}
             disabled={downloadingPdf || restoringBackup}
           >
+            {!pdfFullSuiteAllowed && <span className="sub-lock-tag" aria-hidden="true">🔒 Medium</span>}
             Download Full Store PDF
           </button>
           <input
@@ -993,11 +1030,25 @@ export default function DashboardPage({
           />
           <button
             type="button"
-            className="button button-backup"
-            onClick={() => backupFileInput.current?.click()}
-            disabled={downloadingPdf || restoringBackup}
+            className={`button button-backup ${!backupRestoreAllowed ? 'sub-locked-btn' : ''}`}
+            onClick={() => {
+              if (!backupRestoreAllowed) {
+                onOpenUpgrade({
+                  title: 'Backup Restore requires Medium Scale',
+                  description: 'Restoring JSON backups is included in Medium Scale and Large Scale plans.',
+                  requiredPlan: 'medium',
+                })
+                return
+              }
+              backupFileInput.current?.click()
+            }}
+            disabled={downloadingPdf || restoringBackup || (backupRestoreAllowed && isReadOnly)}
           >
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m0 0L8 8m4-4 4 4M4 14v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5" /></svg>
+            {!backupRestoreAllowed ? (
+              <span className="sub-lock-tag" aria-hidden="true">🔒 Medium</span>
+            ) : (
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m0 0L8 8m4-4 4 4M4 14v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5" /></svg>
+            )}
             {restoringBackup ? 'Restoring backup...' : 'Restore Backup'}
           </button>
         </div>
@@ -1012,33 +1063,47 @@ export default function DashboardPage({
             ['daily', 'Daily'],
             ['monthly', 'Monthly'],
             ['yearly', 'Yearly'],
-          ] as const).map(([value, label]) => (
-            <button
-              key={value}
-              type="button"
-              role="tab"
-              aria-selected={perspective === value}
-              className={`period-tab ${perspective === value ? 'active' : ''}`}
-              onClick={() => setPerspective(value)}
-            >
-              {label}
-            </button>
-          ))}
+          ] as const).map(([value, label]) => {
+            const isLockedTab = value !== 'daily' && !extendedPeriodsAllowed
+            return (
+              <button
+                key={value}
+                type="button"
+                role="tab"
+                aria-selected={activePerspective === value}
+                className={`period-tab ${activePerspective === value ? 'active' : ''} ${isLockedTab ? 'sub-locked-tab' : ''}`}
+                onClick={() => {
+                  if (isLockedTab) {
+                    onOpenUpgrade({
+                      title: `${label} Analytics requires Medium Scale`,
+                      description: 'Monthly and Yearly dashboard analytics are unlocked on Medium Scale and Large Scale plans. Daily analytics remain free on Mini Scale.',
+                      requiredPlan: 'medium',
+                    })
+                    return
+                  }
+                  setPerspective(value)
+                }}
+              >
+                {label}
+                {isLockedTab && <span className="sub-lock-dot" aria-hidden="true">🔒</span>}
+              </button>
+            )
+          })}
         </div>
         <div className="period-control">
-          {perspective === 'daily' && (
+          {activePerspective === 'daily' && (
             <label>
               <span>Viewing date</span>
               <input type="date" value={activeDate} onChange={(event) => setSelectedDate(event.target.value)} />
             </label>
           )}
-          {perspective === 'monthly' && (
+          {activePerspective === 'monthly' && (
             <label>
               <span>Viewing month</span>
               <input type="month" value={activeMonth} onChange={(event) => setSelectedMonth(event.target.value)} />
             </label>
           )}
-          {perspective === 'yearly' && (
+          {activePerspective === 'yearly' && (
             <label>
               <span>Viewing year</span>
               <input type="number" min="2000" max="2100" value={activeYear} onChange={(event) => setSelectedYear(event.target.value)} />
@@ -1089,58 +1154,90 @@ export default function DashboardPage({
         </div>
       </section>
 
-      <section className="dashboard-section panel bank-commission-panel">
+      <section className={`dashboard-section panel bank-commission-panel ${!bankCommissionAllowed ? 'sub-locked-card' : ''}`}>
         <div className="dashboard-section-heading">
           <div>
             <p className="eyebrow">CARD PAYMENTS</p>
             <h2>Bank Commission</h2>
             <p>Card fees are deducted from the bank payout, not the customer bill total.</p>
           </div>
-          <span className="period-count">{selectedPeriodLabel}</span>
+          {bankCommissionAllowed ? (
+            <span className="period-count">{selectedPeriodLabel}</span>
+          ) : (
+            <button
+              type="button"
+              className="sub-feature-lock-badge"
+              onClick={() => onOpenUpgrade({
+                title: 'Bank Commission Tracker requires Medium Scale',
+                description: 'Automated card commission payout analytics and rate customization are included in Medium Scale and Large Scale plans.',
+                requiredPlan: 'medium',
+              })}
+            >
+              🔒 Medium Plan
+            </button>
+          )}
         </div>
-        <div className="bank-commission-content">
-          <div className="bank-commission-metrics">
-            <article>
-              <span>Total Bank Commission</span>
-              <strong>{formatMoney(totals.bankCommission)}</strong>
-            </article>
-            <article>
-              <span>Card Sales</span>
-              <strong>{formatMoney(cardSales)}</strong>
-            </article>
-            <article>
-              <span>Net Bank Payout</span>
-              <strong>{formatMoney(netBankPayout)}</strong>
-            </article>
-          </div>
-          <form className="commission-rate-form" onSubmit={handleSaveCommissionRate}>
-            <label htmlFor="card-commission-rate">Bank Card Commission Rate (%)</label>
-            <div className="commission-rate-controls">
-              <input
-                id="card-commission-rate"
-                type="number"
-                min="0"
-                max="100"
-                step="0.01"
-                value={commissionRateInput}
-                onChange={(event) => {
-                  setCommissionRateInput(event.target.value)
-                  setCommissionRateError('')
-                  setCommissionRateMessage('')
-                }}
-              />
-              <button
-                type="submit"
-                className="button button-primary"
-                disabled={savingCommissionRate}
-              >
-                {savingCommissionRate ? 'Saving...' : 'Save Rate'}
-              </button>
+        {bankCommissionAllowed ? (
+          <div className="bank-commission-content">
+            <div className="bank-commission-metrics">
+              <article>
+                <span>Total Bank Commission</span>
+                <strong>{formatMoney(totals.bankCommission)}</strong>
+              </article>
+              <article>
+                <span>Card Sales</span>
+                <strong>{formatMoney(cardSales)}</strong>
+              </article>
+              <article>
+                <span>Net Bank Payout</span>
+                <strong>{formatMoney(netBankPayout)}</strong>
+              </article>
             </div>
-            {commissionRateError && <p className="form-error" role="alert">{commissionRateError}</p>}
-            {commissionRateMessage && <p className="commission-rate-success" role="status">{commissionRateMessage}</p>}
-          </form>
-        </div>
+            <form className="commission-rate-form" onSubmit={handleSaveCommissionRate}>
+              <label htmlFor="card-commission-rate">Bank Card Commission Rate (%)</label>
+              <div className="commission-rate-controls">
+                <input
+                  id="card-commission-rate"
+                  type="number"
+                  min="0"
+                  max="100"
+                  step="0.01"
+                  disabled={isReadOnly}
+                  value={commissionRateInput}
+                  onChange={(event) => {
+                    setCommissionRateInput(event.target.value)
+                    setCommissionRateError('')
+                    setCommissionRateMessage('')
+                  }}
+                />
+                <button
+                  type="submit"
+                  className="button button-primary"
+                  disabled={savingCommissionRate || isReadOnly}
+                >
+                  {savingCommissionRate ? 'Saving...' : 'Save Rate'}
+                </button>
+              </div>
+              {commissionRateError && <p className="form-error" role="alert">{commissionRateError}</p>}
+              {commissionRateMessage && <p className="commission-rate-success" role="status">{commissionRateMessage}</p>}
+            </form>
+          </div>
+        ) : (
+          <div className="sub-locked-panel-row">
+            <span>Upgrade to Medium Scale to track bank commission payouts and edit card commission rates. Core Card checkout stays unlocked.</span>
+            <button
+              type="button"
+              className="sub-upgrade-inline-btn"
+              onClick={() => onOpenUpgrade({
+                title: 'Bank Commission Tracker requires Medium Scale',
+                description: 'Automated card commission payout analytics and rate customization are included in Medium Scale and Large Scale plans.',
+                requiredPlan: 'medium',
+              })}
+            >
+              Upgrade to Medium Scale
+            </button>
+          </div>
+        )}
       </section>
 
       <section className="dashboard-section panel dashboard-chart-panel">
@@ -1148,8 +1245,8 @@ export default function DashboardPage({
           <div><p className="eyebrow">SALES ACTIVITY</p><h2>How sales happen</h2><p>{chartDescription} · Income and profit</p></div>
           <div className="chart-legend"><span><i className="legend-income" /> Income</span><span><i className="legend-profit" /> Net Profit</span></div>
         </div>
-        <SalesChart points={chartPoints} perspective={perspective} />
-        {perspective === 'daily' && (
+        <SalesChart points={chartPoints} perspective={activePerspective} />
+        {activePerspective === 'daily' && (
           <div className="daily-bills-log">
             <div className="log-heading">
               <div><h3>Selected day&apos;s bills log</h3><p>{dayBills.length} {dayBills.length === 1 ? 'bill' : 'bills'} issued</p></div>
@@ -1315,7 +1412,7 @@ export default function DashboardPage({
 
       <section className="dashboard-section panel trends-panel">
         <div className="dashboard-section-heading">
-          <div><p className="eyebrow">PERIOD-OVER-PERIOD</p><h2>New trends</h2><p>Compared with the previous {perspective === 'daily' ? 'day' : perspective === 'monthly' ? 'month' : 'year'}</p></div>
+          <div><p className="eyebrow">PERIOD-OVER-PERIOD</p><h2>New trends</h2><p>Compared with the previous {activePerspective === 'daily' ? 'day' : activePerspective === 'monthly' ? 'month' : 'year'}</p></div>
           <span className={`trend-up-indicator ${noPriorYearComparisonData ? 'is-neutral' : ''}`}>
             {noPriorYearComparisonData ? '— No prior-year data' : '↗ Growth watch'}
           </span>

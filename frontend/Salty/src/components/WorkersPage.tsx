@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
 import * as api from '../api'
-import type { Bill, Worker } from '../types'
+import type { Bill, ShopSubscription, Worker } from '../types'
+import { getWorkerLimitStatus } from '../utils/planAccess'
+import type { UpgradePromptContext } from './UpgradeModal'
 import {
   computeWorkerTotals,
   isZeroBreakdownRow,
@@ -13,6 +15,9 @@ interface WorkersPageProps {
   ownerName: string
   shopPhoneNumber: string
   workers: Worker[]
+  subscription?: ShopSubscription | null
+  isReadOnly?: boolean
+  onOpenUpgrade: (prompt: UpgradePromptContext) => void
   onAddWorker: (name: string) => Promise<void>
   onEditWorker: (id: string, name: string) => Promise<void>
   onDeleteWorker: (id: string) => Promise<void>
@@ -38,6 +43,9 @@ export default function WorkersPage({
   ownerName,
   shopPhoneNumber,
   workers,
+  subscription = null,
+  isReadOnly = false,
+  onOpenUpgrade,
   onAddWorker,
   onEditWorker,
   onDeleteWorker,
@@ -222,8 +230,22 @@ export default function WorkersPage({
     }
   }
 
+  const workerLimit = useMemo(
+    () => getWorkerLimitStatus(subscription, workers.length),
+    [subscription, workers.length],
+  )
+
   async function addWorker(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    if (isReadOnly) return
+    if (workerLimit.isAtOrOverLimit) {
+      onOpenUpgrade({
+        title: 'Worker limit reached',
+        description: `Your plan allows ${workerLimit.limit ?? 0} active workers. Existing workers remain active and editable — upgrade to add more staff.`,
+        requiredPlan: subscription?.plan === 'medium' ? 'large' : 'medium',
+      })
+      return
+    }
     const name = newName.trim()
     if (!name) {
       setAddError('Enter a worker name.')
@@ -241,6 +263,13 @@ export default function WorkersPage({
       setAddError('')
       setSuccessBanner(`Added ${name} to active workers.`)
     } catch (error) {
+      if (error instanceof api.ApiError && error.code === 'LIMIT_WORKERS') {
+        onOpenUpgrade({
+          title: 'Worker limit reached',
+          description: error.message,
+          requiredPlan: subscription?.plan === 'medium' ? 'large' : 'medium',
+        })
+      }
       setAddError(error instanceof Error ? error.message : 'This worker could not be added.')
     } finally {
       setSavingWorker(false)
@@ -327,7 +356,14 @@ export default function WorkersPage({
         </div>
         <div className="heading-stat">
           <span className="stat-label">Active workers</span>
-          <strong>{workers.length}</strong>
+          <strong>
+            {workerLimit.limit === null
+              ? `${workers.length} / Unlimited`
+              : `${workers.length} / ${workerLimit.limit}`}
+          </strong>
+          <span className={`sub-limit-pill is-${workerLimit.tone}`}>
+            Workers: {workerLimit.label}
+          </span>
         </div>
         <button type="button" className="button button-backup workers-pdf-btn" onClick={downloadWorkersPdf}>
           Download Workers PDF
@@ -376,9 +412,23 @@ export default function WorkersPage({
               autoComplete="off"
             />
           </label>
-          <button type="submit" className="workers-add-submit" disabled={savingWorker}>
-            {savingWorker ? 'Saving...' : <><span>+</span> Add worker</>}
-          </button>
+          {!isReadOnly && workerLimit.isAtOrOverLimit ? (
+            <button
+              type="button"
+              className="workers-add-submit sub-locked-cta"
+              onClick={() => onOpenUpgrade({
+                title: 'Worker limit reached',
+                description: `Your plan allows ${workerLimit.limit ?? 0} active workers. Existing workers remain active and editable — upgrade to add more.`,
+                requiredPlan: subscription?.plan === 'medium' ? 'large' : 'medium',
+              })}
+            >
+              🔒 Limit Reached — Upgrade
+            </button>
+          ) : (
+            <button type="submit" className="workers-add-submit" disabled={savingWorker || isReadOnly}>
+              {savingWorker ? 'Saving...' : <><span>+</span> Add worker</>}
+            </button>
+          )}
         </form>
         {addError && <p className="workers-inline-error" role="alert">{addError}</p>}
       </section>
@@ -471,7 +521,7 @@ export default function WorkersPage({
                           type="button"
                           className="workers-action-btn is-edit"
                           aria-label={`Edit ${worker.name}`}
-                          disabled={savingWorker}
+                          disabled={savingWorker || isReadOnly}
                           onClick={() => openEditModal(worker)}
                         >
                           Edit
@@ -480,7 +530,7 @@ export default function WorkersPage({
                           type="button"
                           className="workers-action-btn is-delete"
                           aria-label={`Delete ${worker.name}`}
-                          disabled={savingWorker}
+                          disabled={savingWorker || isReadOnly}
                           onClick={() => openDeleteModal(worker)}
                         >
                           Delete

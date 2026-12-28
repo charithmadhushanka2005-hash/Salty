@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import type { Category, ShopCategory, StockItem } from '../types'
+import type { Category, ShopCategory, ShopSubscription, StockItem } from '../types'
 import * as api from '../api'
 import { compareItemCodes, getNextItemCode, normalizeItemCode } from '../utils/itemCode'
+import { extractItemCodePrefix, getCategoryLimitStatus, hasFeature } from '../utils/planAccess'
+import type { UpgradePromptContext } from './UpgradeModal'
 
 interface StockQuantityPageProps {
   shopName: string
@@ -10,6 +12,9 @@ interface StockQuantityPageProps {
   shopPhoneNumber: string
   items: StockItem[]
   categories: ShopCategory[]
+  subscription?: ShopSubscription | null
+  isReadOnly?: boolean
+  onOpenUpgrade: (prompt: UpgradePromptContext) => void
   onRefreshCategories: () => Promise<void>
   onRefresh: () => Promise<void>
 }
@@ -42,6 +47,9 @@ export default function StockQuantityPage({
   shopPhoneNumber,
   items,
   categories,
+  subscription = null,
+  isReadOnly = false,
+  onOpenUpgrade,
   onRefreshCategories,
   onRefresh,
 }: StockQuantityPageProps) {
@@ -255,7 +263,51 @@ export default function StockQuantityPage({
       .sort((first, second) => compareItemCodes(first.code, second.code))
   }, [filterCategory, items, search])
 
+  const pdfFullSuiteAllowed = hasFeature(subscription, 'pdf_full_suite')
+
+  const categoryCountsByPrefix = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const item of items) {
+      const prefix = extractItemCodePrefix(item.code)
+      counts.set(prefix, (counts.get(prefix) ?? 0) + 1)
+    }
+    return counts
+  }, [items])
+
+  const selectedAddCategoryRow = useMemo(
+    () => categories.find((entry) => entry.name.toLowerCase() === category.toLowerCase()) ?? null,
+    [categories, category],
+  )
+  const activeFilterCategoryRow = useMemo(
+    () => filterCategory === 'All categories'
+      ? null
+      : categories.find((entry) => entry.name.toLowerCase() === filterCategory.toLowerCase()) ?? null,
+    [categories, filterCategory],
+  )
+  const selectedAddCategoryLimit = useMemo(() => {
+    if (!selectedAddCategoryRow) return null
+    const prefix = extractItemCodePrefix(selectedAddCategoryRow.code_prefix)
+    const liveCount = categoryCountsByPrefix.get(prefix) ?? 0
+    return { prefix, ...getCategoryLimitStatus(subscription, prefix, liveCount) }
+  }, [categoryCountsByPrefix, selectedAddCategoryRow, subscription])
+
+  const displayedCategoryLimit = useMemo(() => {
+    const targetRow = selectedAddCategoryRow ?? activeFilterCategoryRow
+    if (!targetRow) return null
+    const prefix = extractItemCodePrefix(targetRow.code_prefix)
+    const liveCount = categoryCountsByPrefix.get(prefix) ?? 0
+    return { name: targetRow.name, prefix, ...getCategoryLimitStatus(subscription, prefix, liveCount) }
+  }, [activeFilterCategoryRow, categoryCountsByPrefix, selectedAddCategoryRow, subscription])
+
   async function downloadStockPdf() {
+    if (!pdfFullSuiteAllowed) {
+      onOpenUpgrade({
+        title: 'Stock Inventory PDF requires Medium Scale',
+        description: 'Full store and stock inventory PDF exports are included in Medium Scale and Large Scale plans.',
+        requiredPlan: 'medium',
+      })
+      return
+    }
     try {
       const { generateStockInventoryPdf } = await import('../utils/pdfExport')
       generateStockInventoryPdf({
@@ -275,6 +327,15 @@ export default function StockQuantityPage({
 
   async function addItem(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    if (isReadOnly) return
+    if (selectedAddCategoryLimit?.isAtOrOverLimit) {
+      onOpenUpgrade({
+        title: `Category ${selectedAddCategoryLimit.prefix} limit reached`,
+        description: `Your plan allows ${selectedAddCategoryLimit.limit?.toLocaleString() ?? 0} items in category ${selectedAddCategoryLimit.prefix}. Existing items remain editable — upgrade to add more items.`,
+        requiredPlan: subscription?.plan === 'medium' ? 'large' : 'medium',
+      })
+      return
+    }
     const quantity = Number(initialQuantity)
     const cost = Number(buyingPrice)
     if (!category || !name.trim() || !Number.isInteger(quantity) || quantity < 0 || !Number.isFinite(cost) || cost <= 0) {
@@ -299,6 +360,13 @@ export default function StockQuantityPage({
       setFormError('')
       setSuccessBanner(`Added ${created.name} (${created.code}) with ${created.quantity} units.`)
     } catch (error) {
+      if (error instanceof api.ApiError && error.code === 'LIMIT_STOCK_CATEGORY') {
+        onOpenUpgrade({
+          title: 'Category item limit reached',
+          description: error.message,
+          requiredPlan: subscription?.plan === 'medium' ? 'large' : 'medium',
+        })
+      }
       setFormError(error instanceof Error ? error.message : 'Could not add the stock item.')
     } finally {
       setSaving(false)
@@ -415,9 +483,21 @@ export default function StockQuantityPage({
         </div>
         <div className="heading-stat">
           <span className="stat-label">Total products</span>
-          <strong>{items.length}</strong>
+          <strong>{items.length.toLocaleString()}</strong>
+          {displayedCategoryLimit && (
+            <span className={`sub-limit-pill is-${displayedCategoryLimit.tone}`}>
+              {displayedCategoryLimit.prefix}: {displayedCategoryLimit.limit === null
+                ? `${displayedCategoryLimit.count.toLocaleString()} / Unlimited`
+                : `${displayedCategoryLimit.count.toLocaleString()} / ${displayedCategoryLimit.limit.toLocaleString()} items`}
+            </span>
+          )}
         </div>
-        <button type="button" className="button button-backup" onClick={downloadStockPdf}>
+        <button
+          type="button"
+          className={`button button-backup ${!pdfFullSuiteAllowed ? 'sub-locked-btn' : ''}`}
+          onClick={downloadStockPdf}
+        >
+          {!pdfFullSuiteAllowed && <span className="sub-lock-tag" aria-hidden="true">🔒 Medium</span>}
           Download Stock PDF
         </button>
       </div>
@@ -447,6 +527,7 @@ export default function StockQuantityPage({
             type="button"
             className="button stock-category-add-btn"
             onClick={openCategoryModal}
+            disabled={isReadOnly}
           >
             + Add Category
           </button>
@@ -501,10 +582,35 @@ export default function StockQuantityPage({
           <div className="code-preview stock-code-preview">
             <span>ITEM CODE PREVIEW</span>
             <strong>{category ? (previewCode || 'Loading code...') : 'Select category'}</strong>
+            {selectedAddCategoryLimit && (
+              <small className={`sub-limit-pill is-${selectedAddCategoryLimit.tone}`}>
+                {selectedAddCategoryLimit.prefix}: {selectedAddCategoryLimit.limit === null
+                  ? `${selectedAddCategoryLimit.count.toLocaleString()} / Unlimited`
+                  : `${selectedAddCategoryLimit.count.toLocaleString()} / ${selectedAddCategoryLimit.limit.toLocaleString()}`}
+              </small>
+            )}
           </div>
-          <button className="button button-primary add-item-submit stock-add-submit" type="submit" disabled={saving}>
-            {saving ? 'Saving...' : 'Add item'}
-          </button>
+          {!isReadOnly && selectedAddCategoryLimit?.isAtOrOverLimit ? (
+            <button
+              className="button add-item-submit stock-add-submit sub-locked-cta"
+              type="button"
+              onClick={() => onOpenUpgrade({
+                title: `Category ${selectedAddCategoryLimit.prefix} limit reached`,
+                description: `Your plan allows ${selectedAddCategoryLimit.limit?.toLocaleString() ?? 0} items in ${selectedAddCategoryLimit.prefix}. All existing items stay visible and editable — upgrade to add more.`,
+                requiredPlan: subscription?.plan === 'medium' ? 'large' : 'medium',
+              })}
+            >
+              🔒 Limit Reached — Upgrade
+            </button>
+          ) : (
+            <button
+              className="button button-primary add-item-submit stock-add-submit"
+              type="submit"
+              disabled={saving || isReadOnly}
+            >
+              {saving ? 'Saving...' : 'Add item'}
+            </button>
+          )}
         </form>
         {saving && <p className="status-message" role="status">Saving stock changes...</p>}
         {formError && <p className="form-error" role="alert">{formError}</p>}
@@ -586,7 +692,7 @@ export default function StockQuantityPage({
                           type="button"
                           className="stock-action-btn is-edit"
                           aria-label={`Edit ${item.name} (${item.code})`}
-                          disabled={saving}
+                          disabled={saving || isReadOnly}
                           onClick={() => openEditModal(item)}
                         >
                           Edit
@@ -595,7 +701,7 @@ export default function StockQuantityPage({
                           type="button"
                           className="stock-action-btn is-delete"
                           aria-label={`Delete ${item.name} (${item.code})`}
-                          disabled={saving}
+                          disabled={saving || isReadOnly}
                           onClick={() => openDeleteModal(item)}
                         >
                           Delete

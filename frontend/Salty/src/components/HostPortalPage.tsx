@@ -1,6 +1,19 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import * as api from '../api'
-import type { AuthUser, HostOverview, HostShopSummary } from '../types'
+import type {
+  AuthUser,
+  EffectiveSubscriptionStatus,
+  HostOverview,
+  HostShopSummary,
+  HostSubscriptionUpdate,
+  PlanTier,
+} from '../types'
+import {
+  formatExpiryDate,
+  formatExpirySummary,
+  getPlanLabel,
+  toDateInputValue,
+} from '../utils/planAccess'
 
 interface HostPortalPageProps {
   user: AuthUser
@@ -9,6 +22,45 @@ interface HostPortalPageProps {
   onRefresh: () => Promise<void>
   onLogout: () => void
   onShopDeleted: (shopId: number) => void
+  onShopUpdated: (shop: HostShopSummary) => void
+}
+
+type StatusFilter = 'all' | EffectiveSubscriptionStatus
+type PlanFilter = 'all' | PlanTier
+
+interface CardDraft {
+  plan: PlanTier
+  expiryDate: string
+  clearExpiry: boolean
+  isTrial: boolean
+  maxWorkersOverride: string
+  maxItemsOverride: string
+  adminNote: string
+}
+
+interface CardFeedback {
+  tone: 'success' | 'error'
+  text: string
+}
+
+function buildInitialDraft(shop: HostShopSummary): CardDraft {
+  const sub = shop.subscription
+  return {
+    plan: sub?.plan ?? 'large',
+    expiryDate: toDateInputValue(sub?.plan_expires_at),
+    clearExpiry: !sub?.plan_expires_at,
+    isTrial: Boolean(sub?.is_trial),
+    maxWorkersOverride:
+      sub?.limits.max_workers_override !== null && sub?.limits.max_workers_override !== undefined
+        ? String(sub.limits.max_workers_override)
+        : '',
+    maxItemsOverride:
+      sub?.limits.max_items_per_category_override !== null &&
+      sub?.limits.max_items_per_category_override !== undefined
+        ? String(sub.limits.max_items_per_category_override)
+        : '',
+    adminNote: sub?.admin_note ?? '',
+  }
 }
 
 function formatCreatedDate(value: string) {
@@ -21,6 +73,381 @@ function formatCreatedDate(value: string) {
   })
 }
 
+function statusBadgeLabel(status: EffectiveSubscriptionStatus): string {
+  switch (status) {
+    case 'active': return 'Active'
+    case 'trial': return 'Trial'
+    case 'expired': return 'Expired — Soft Lock'
+    case 'suspended': return 'Suspended'
+  }
+}
+
+function parseOptionalInt(raw: string, label: string): { value: number | null; error?: string } {
+  const trimmed = raw.trim()
+  if (!trimmed) return { value: null }
+  const parsed = Number(trimmed)
+  if (!Number.isInteger(parsed) || parsed < 0) {
+    return { value: null, error: `${label} must be a whole number of 0 or more.` }
+  }
+  return { value: parsed }
+}
+
+interface ShopCardProps {
+  shop: HostShopSummary
+  onSaveSubscription: (shopId: number, payload: HostSubscriptionUpdate) => Promise<void>
+  onRequestSuspendToggle: (shop: HostShopSummary) => void
+  onRequestDelete: (shop: HostShopSummary) => void
+}
+
+function HostShopCard({
+  shop,
+  onSaveSubscription,
+  onRequestSuspendToggle,
+  onRequestDelete,
+}: ShopCardProps) {
+  const sub = shop.subscription
+  const status: EffectiveSubscriptionStatus = sub?.effective_status ?? 'active'
+  const [draft, setDraft] = useState<CardDraft>(() => buildInitialDraft(shop))
+  const [expandedCategories, setExpandedCategories] = useState(false)
+  const [expandedOverrides, setExpandedOverrides] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [feedback, setFeedback] = useState<CardFeedback | null>(null)
+
+  useEffect(() => {
+    setDraft(buildInitialDraft(shop))
+  }, [
+    shop.subscription?.plan,
+    shop.subscription?.plan_expires_at,
+    shop.subscription?.is_trial,
+    shop.subscription?.limits.max_workers_override,
+    shop.subscription?.limits.max_items_per_category_override,
+    shop.subscription?.admin_note,
+  ])
+
+  const workerLimit = sub?.limits.max_workers ?? null
+  const categoryLimit = sub?.limits.max_items_per_category ?? null
+  const categoryEntries = Object.entries(sub?.usage.category_counts ?? {}).sort(([a], [b]) =>
+    a.localeCompare(b),
+  )
+  const isSuspended = status === 'suspended'
+
+  async function handleSave() {
+    const workersParsed = parseOptionalInt(draft.maxWorkersOverride, 'Workers override')
+    if (workersParsed.error) {
+      setFeedback({ tone: 'error', text: workersParsed.error })
+      return
+    }
+    const itemsParsed = parseOptionalInt(draft.maxItemsOverride, 'Category items override')
+    if (itemsParsed.error) {
+      setFeedback({ tone: 'error', text: itemsParsed.error })
+      return
+    }
+
+    const payload: HostSubscriptionUpdate = {
+      plan: draft.plan,
+      is_trial: draft.isTrial,
+      max_workers_override: workersParsed.value,
+      max_items_per_category_override: itemsParsed.value,
+      admin_note: draft.adminNote.trim() || null,
+    }
+    if (draft.clearExpiry) {
+      payload.clear_expiry = true
+    } else if (draft.expiryDate) {
+      payload.plan_expires_at = `${draft.expiryDate}T23:59:59Z`
+    } else {
+      payload.clear_expiry = true
+    }
+
+    setSaving(true)
+    setFeedback(null)
+    try {
+      await onSaveSubscription(shop.id, payload)
+      setFeedback({ tone: 'success', text: 'Plan updated.' })
+    } catch (err) {
+      setFeedback({
+        tone: 'error',
+        text: err instanceof Error ? err.message : 'Could not update plan.',
+      })
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function handleExtend30Days() {
+    setSaving(true)
+    setFeedback(null)
+    try {
+      await onSaveSubscription(shop.id, { extend_days: 30 })
+      setFeedback({ tone: 'success', text: 'Added 30 days to expiry.' })
+    } catch (err) {
+      setFeedback({
+        tone: 'error',
+        text: err instanceof Error ? err.message : 'Could not extend expiry.',
+      })
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <article className={`host-admin-card is-status-${status}`}>
+      <header className="host-admin-card-head">
+        <div className="host-admin-card-identity">
+          <div className="host-admin-card-title-row">
+            <h3>{shop.shop_name}</h3>
+            <span className="host-admin-id-pill">#{shop.id}</span>
+          </div>
+          <p className="host-admin-card-meta">
+            <span>{shop.owner_name}</span>
+            <span aria-hidden="true">·</span>
+            <code>{shop.phone_number}</code>
+            <span aria-hidden="true">·</span>
+            <span>Joined {formatCreatedDate(shop.created_at)}</span>
+          </p>
+        </div>
+        <span className={`host-admin-status-badge is-${status}`}>
+          {statusBadgeLabel(status)}
+        </span>
+      </header>
+
+      <div className="host-admin-summary-strip">
+        <div className="host-admin-metric">
+          <span className="host-admin-metric-label">PLAN</span>
+          <strong className={`host-admin-plan-pill is-${sub?.plan ?? 'large'}`}>
+            {getPlanLabel(sub?.plan)}
+          </strong>
+        </div>
+        <div className="host-admin-metric">
+          <span className="host-admin-metric-label">EXPIRY</span>
+          <strong>{formatExpiryDate(sub?.plan_expires_at)}</strong>
+          <small className={status === 'expired' ? 'is-expired' : ''}>
+            {formatExpirySummary(sub)}
+          </small>
+        </div>
+        <div className="host-admin-metric">
+          <span className="host-admin-metric-label">WORKERS</span>
+          <strong>
+            {(sub?.usage.workers_count ?? shop.worker_count).toLocaleString()} / {workerLimit === null ? 'Unlimited' : workerLimit.toLocaleString()}
+          </strong>
+        </div>
+        <div className="host-admin-metric">
+          <span className="host-admin-metric-label">STOCK / BILLS</span>
+          <strong>{(sub?.usage.total_stock_items ?? shop.stock_count).toLocaleString()} items</strong>
+          <small>{shop.bill_count.toLocaleString()} bills</small>
+        </div>
+      </div>
+
+      {categoryEntries.length > 0 && (
+        <div className="host-admin-collapse">
+          <button
+            type="button"
+            className="host-admin-collapse-toggle"
+            aria-expanded={expandedCategories}
+            onClick={() => setExpandedCategories((open) => !open)}
+          >
+            <span>Category Breakdown ({categoryEntries.length})</span>
+            <span>{expandedCategories ? '−' : '+'}</span>
+          </button>
+          {expandedCategories && (
+            <div className="host-admin-cat-grid">
+              {categoryEntries.map(([prefix, count]) => {
+                const overLimit = categoryLimit !== null && count >= categoryLimit
+                return (
+                  <span
+                    key={prefix}
+                    className={`host-admin-cat-pill ${overLimit ? 'is-over' : ''}`}
+                  >
+                    <strong>{prefix}:</strong>{' '}
+                    {count.toLocaleString()} / {categoryLimit === null ? '∞' : categoryLimit.toLocaleString()}
+                  </span>
+                )
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      <div className="host-admin-controls">
+        <div className="host-admin-control-row">
+          <label className="host-admin-field">
+            <span>Plan</span>
+            <select
+              value={draft.plan}
+              disabled={saving}
+              onChange={(event) => {
+                setDraft((curr) => ({ ...curr, plan: event.target.value as PlanTier }))
+                setFeedback(null)
+              }}
+            >
+              <option value="mini">Mini Scale</option>
+              <option value="medium">Medium Scale</option>
+              <option value="large">Large Scale</option>
+            </select>
+          </label>
+
+          <label className="host-admin-field">
+            <span>Expiry Date</span>
+            <input
+              type="date"
+              value={draft.clearExpiry ? '' : draft.expiryDate}
+              disabled={saving || draft.clearExpiry}
+              onChange={(event) => {
+                const next = event.target.value
+                setDraft((curr) => ({
+                  ...curr,
+                  expiryDate: next,
+                  clearExpiry: !next,
+                }))
+                setFeedback(null)
+              }}
+            />
+          </label>
+        </div>
+
+        <div className="host-admin-quick-row">
+          <button
+            type="button"
+            className="host-admin-chip-btn"
+            disabled={saving}
+            onClick={() => void handleExtend30Days()}
+          >
+            +30 Days
+          </button>
+          <button
+            type="button"
+            className={`host-admin-chip-btn ${draft.clearExpiry ? 'is-active' : ''}`}
+            disabled={saving}
+            onClick={() => {
+              setDraft((curr) => ({
+                ...curr,
+                clearExpiry: !curr.clearExpiry,
+                expiryDate: curr.clearExpiry ? curr.expiryDate : '',
+              }))
+              setFeedback(null)
+            }}
+          >
+            {draft.clearExpiry ? '✓ No Expiry' : 'No Expiry'}
+          </button>
+          <label className="host-admin-trial-toggle">
+            <input
+              type="checkbox"
+              checked={draft.isTrial}
+              disabled={saving}
+              onChange={(event) => {
+                setDraft((curr) => ({ ...curr, isTrial: event.target.checked }))
+                setFeedback(null)
+              }}
+            />
+            <span>Mark as Trial</span>
+          </label>
+        </div>
+
+        <div className="host-admin-collapse">
+          <button
+            type="button"
+            className="host-admin-collapse-toggle"
+            aria-expanded={expandedOverrides}
+            onClick={() => setExpandedOverrides((open) => !open)}
+          >
+            <span>
+              Custom Overrides &amp; Note
+              {(draft.maxWorkersOverride || draft.maxItemsOverride || draft.adminNote.trim()) && ' •'}
+            </span>
+            <span>{expandedOverrides ? '−' : '+'}</span>
+          </button>
+          {expandedOverrides && (
+            <div className="host-admin-overrides-body">
+              <div className="host-admin-control-row">
+                <label className="host-admin-field">
+                  <span>Max Workers Override</span>
+                  <input
+                    type="number"
+                    min="0"
+                    step="1"
+                    placeholder="Plan default"
+                    value={draft.maxWorkersOverride}
+                    disabled={saving}
+                    onChange={(event) => {
+                      setDraft((curr) => ({ ...curr, maxWorkersOverride: event.target.value }))
+                      setFeedback(null)
+                    }}
+                  />
+                </label>
+                <label className="host-admin-field">
+                  <span>Max Items / Category Override</span>
+                  <input
+                    type="number"
+                    min="0"
+                    step="1"
+                    placeholder="Plan default"
+                    value={draft.maxItemsOverride}
+                    disabled={saving}
+                    onChange={(event) => {
+                      setDraft((curr) => ({ ...curr, maxItemsOverride: event.target.value }))
+                      setFeedback(null)
+                    }}
+                  />
+                </label>
+              </div>
+              <label className="host-admin-field">
+                <span>Admin Note (Host only)</span>
+                <textarea
+                  rows={2}
+                  placeholder="Private billing or support note..."
+                  value={draft.adminNote}
+                  disabled={saving}
+                  onChange={(event) => {
+                    setDraft((curr) => ({ ...curr, adminNote: event.target.value }))
+                    setFeedback(null)
+                  }}
+                />
+              </label>
+            </div>
+          )}
+        </div>
+
+        <div className="host-admin-save-row">
+          <button
+            type="button"
+            className="host-admin-save-btn"
+            disabled={saving}
+            onClick={() => void handleSave()}
+          >
+            {saving ? 'Saving...' : 'Save Plan'}
+          </button>
+          {feedback && (
+            <span
+              className={`host-admin-feedback is-${feedback.tone}`}
+              role={feedback.tone === 'error' ? 'alert' : 'status'}
+            >
+              {feedback.text}
+            </span>
+          )}
+        </div>
+      </div>
+
+      <footer className="host-admin-card-foot">
+        <button
+          type="button"
+          className={`host-admin-action-btn ${isSuspended ? 'is-unsuspend' : 'is-suspend'}`}
+          disabled={saving}
+          onClick={() => onRequestSuspendToggle(shop)}
+        >
+          {isSuspended ? 'Unsuspend' : 'Suspend'}
+        </button>
+        <button
+          type="button"
+          className="host-admin-action-btn is-delete"
+          disabled={saving}
+          onClick={() => onRequestDelete(shop)}
+        >
+          Delete Shop
+        </button>
+      </footer>
+    </article>
+  )
+}
+
 export default function HostPortalPage({
   user,
   overview,
@@ -28,20 +455,70 @@ export default function HostPortalPage({
   onRefresh,
   onLogout,
   onShopDeleted,
+  onShopUpdated,
 }: HostPortalPageProps) {
   const [search, setSearch] = useState('')
-  const [selectedShop, setSelectedShop] = useState<HostShopSummary | null>(null)
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
+  const [planFilter, setPlanFilter] = useState<PlanFilter>('all')
+  const [deleteTarget, setDeleteTarget] = useState<HostShopSummary | null>(null)
+  const [suspendTarget, setSuspendTarget] = useState<HostShopSummary | null>(null)
   const [refreshing, setRefreshing] = useState(false)
-  const [deleting, setDeleting] = useState(false)
+  const [modalSubmitting, setModalSubmitting] = useState(false)
   const [error, setError] = useState('')
+  const [modalError, setModalError] = useState('')
+
+  const shops = overview?.shops ?? []
+
+  const kpis = useMemo(() => {
+    let active = 0
+    let trial = 0
+    let expired = 0
+    let suspended = 0
+    for (const shop of shops) {
+      const s = shop.subscription?.effective_status ?? 'active'
+      if (s === 'active') active += 1
+      else if (s === 'trial') trial += 1
+      else if (s === 'expired') expired += 1
+      else if (s === 'suspended') suspended += 1
+    }
+    return { total: shops.length, active, trial, expired, suspended }
+  }, [shops])
 
   const visibleShops = useMemo(() => {
     const query = search.trim().toLocaleLowerCase()
-    return (overview?.shops ?? []).filter((shop) =>
-      [shop.shop_name, shop.owner_name, shop.phone_number]
-        .some((value) => value.toLocaleLowerCase().includes(query)),
-    )
-  }, [overview?.shops, search])
+    return shops.filter((shop) => {
+      const eff = shop.subscription?.effective_status ?? 'active'
+      const plan = shop.subscription?.plan ?? 'large'
+      if (statusFilter !== 'all' && eff !== statusFilter) return false
+      if (planFilter !== 'all' && plan !== planFilter) return false
+      if (!query) return true
+      return [shop.shop_name, shop.owner_name, shop.phone_number, String(shop.id)]
+        .some((value) => value.toLocaleLowerCase().includes(query))
+    })
+  }, [planFilter, search, shops, statusFilter])
+
+  const hasAnyModalOpen = Boolean(deleteTarget || suspendTarget)
+
+  useEffect(() => {
+    if (!hasAnyModalOpen) return
+    const bodyOverflow = document.body.style.overflow
+    const docOverflow = document.documentElement.style.overflow
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || modalSubmitting) return
+      event.preventDefault()
+      setDeleteTarget(null)
+      setSuspendTarget(null)
+      setModalError('')
+    }
+    document.body.style.overflow = 'hidden'
+    document.documentElement.style.overflow = 'hidden'
+    window.addEventListener('keydown', handleEscape)
+    return () => {
+      document.body.style.overflow = bodyOverflow
+      document.documentElement.style.overflow = docOverflow
+      window.removeEventListener('keydown', handleEscape)
+    }
+  }, [hasAnyModalOpen, modalSubmitting])
 
   async function handleRefresh() {
     setRefreshing(true)
@@ -55,14 +532,43 @@ export default function HostPortalPage({
     }
   }
 
-  async function handleDelete() {
-    if (!selectedShop) return
-    setDeleting(true)
-    setError('')
+  async function handleSaveSubscription(shopId: number, payload: HostSubscriptionUpdate) {
+    const updated = await api.updateHostShopSubscription(shopId, payload)
+    onShopUpdated(updated)
+  }
+
+  async function handleConfirmSuspendToggle() {
+    if (!suspendTarget) return
+    const currentlySuspended = suspendTarget.subscription?.effective_status === 'suspended'
+    setModalSubmitting(true)
+    setModalError('')
     try {
-      await api.deleteShopAsHost(selectedShop.id)
-      onShopDeleted(selectedShop.id)
-      setSelectedShop(null)
+      const updated = currentlySuspended
+        ? await api.unsuspendHostShop(suspendTarget.id)
+        : await api.suspendHostShop(suspendTarget.id)
+      onShopUpdated(updated)
+      setSuspendTarget(null)
+    } catch (err) {
+      setModalError(
+        err instanceof Error
+          ? err.message
+          : currentlySuspended
+            ? 'Could not unsuspend this shop.'
+            : 'Could not suspend this shop.',
+      )
+    } finally {
+      setModalSubmitting(false)
+    }
+  }
+
+  async function handleConfirmDelete() {
+    if (!deleteTarget) return
+    setModalSubmitting(true)
+    setModalError('')
+    try {
+      await api.deleteShopAsHost(deleteTarget.id)
+      onShopDeleted(deleteTarget.id)
+      setDeleteTarget(null)
       try {
         await onRefresh()
       } catch (refreshError) {
@@ -73,20 +579,22 @@ export default function HostPortalPage({
         )
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not delete this shop.')
+      setModalError(err instanceof Error ? err.message : 'Could not delete this shop.')
     } finally {
-      setDeleting(false)
+      setModalSubmitting(false)
     }
   }
 
+  const suspendIsUnsuspend = suspendTarget?.subscription?.effective_status === 'suspended'
+
   return (
-    <div className="page-content host-portal-page">
+    <div className="page-content host-portal-page host-admin-page">
       <div className="page-heading dashboard-heading host-heading">
         <div>
           <p className="eyebrow">HOSTING ADMIN</p>
           <h1>{user.owner_name} · Hosting Admin</h1>
           <p className="heading-subtitle">
-            Manage registered shops and their isolated platform data.
+            Manage shop subscriptions, plan limits, trials, and platform access.
           </p>
         </div>
         <div className="host-heading-actions">
@@ -106,20 +614,103 @@ export default function HostPortalPage({
 
       {error && <p className="form-error" role="alert">{error}</p>}
 
-      <div className="host-stats-grid">
-        <div className="panel host-stat-card">
-          <span className="stat-label">REGISTERED SHOPS</span>
-          <strong>{overview?.total_shops ?? 0}</strong>
+      <section className="host-admin-kpi-strip" aria-label="Shop subscription summary">
+        <article className="host-admin-kpi">
+          <span>TOTAL SHOPS</span>
+          <strong>{kpis.total}</strong>
+        </article>
+        <article className="host-admin-kpi is-active">
+          <span>ACTIVE</span>
+          <strong>{kpis.active}</strong>
+        </article>
+        <article className="host-admin-kpi is-trial">
+          <span>TRIAL</span>
+          <strong>{kpis.trial}</strong>
+        </article>
+        <article className="host-admin-kpi is-expired">
+          <span>EXPIRED</span>
+          <strong>{kpis.expired}</strong>
+        </article>
+        <article className="host-admin-kpi is-suspended">
+          <span>SUSPENDED</span>
+          <strong>{kpis.suspended}</strong>
+        </article>
+      </section>
+
+      <section className="panel host-admin-shops-panel">
+        <div className="host-admin-toolbar">
+          <div className="host-admin-filter-pills" role="tablist" aria-label="Filter shops by status">
+            {([
+              ['all', `All (${kpis.total})`],
+              ['active', `Active (${kpis.active})`],
+              ['trial', `Trial (${kpis.trial})`],
+              ['expired', `Expired (${kpis.expired})`],
+              ['suspended', `Suspended (${kpis.suspended})`],
+            ] as const).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                role="tab"
+                aria-selected={statusFilter === key}
+                className={`host-admin-filter-pill ${statusFilter === key ? 'active' : ''}`}
+                onClick={() => setStatusFilter(key)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <div className="host-admin-search-controls">
+            <select
+              aria-label="Filter by plan"
+              className="host-admin-plan-select"
+              value={planFilter}
+              onChange={(event) => setPlanFilter(event.target.value as PlanFilter)}
+            >
+              <option value="all">All Plans</option>
+              <option value="mini">Mini Scale</option>
+              <option value="medium">Medium Scale</option>
+              <option value="large">Large Scale</option>
+            </select>
+
+            <label className="host-admin-search">
+              <span className="sr-only">Search shops</span>
+              <input
+                type="search"
+                value={search}
+                onChange={(event) => setSearch(event.target.value)}
+                placeholder="Search name, owner, ID, or phone..."
+              />
+            </label>
+          </div>
         </div>
-        <div className="panel host-stat-card">
-          <span className="stat-label">TOTAL PLATFORM BILLS</span>
-          <strong>{overview?.total_bills ?? 0}</strong>
-        </div>
-        <div className="panel host-stat-card">
-          <span className="stat-label">TOTAL PLATFORM STOCK ITEMS</span>
-          <strong>{overview?.total_stock_items ?? 0}</strong>
-        </div>
-      </div>
+
+        {visibleShops.length > 0 ? (
+          <div className="host-admin-card-grid">
+            {visibleShops.map((shop) => (
+              <HostShopCard
+                key={shop.id}
+                shop={shop}
+                onSaveSubscription={handleSaveSubscription}
+                onRequestSuspendToggle={(target) => {
+                  setModalError('')
+                  setSuspendTarget(target)
+                }}
+                onRequestDelete={(target) => {
+                  setModalError('')
+                  setDeleteTarget(target)
+                }}
+              />
+            ))}
+          </div>
+        ) : (
+          <div className="host-admin-empty">
+            {shops.length
+              ? 'No shops match your current search or filter.'
+              : 'No shop accounts have registered yet.'}
+          </div>
+        )}
+      </section>
 
       <section className="panel host-storage-panel" aria-labelledby="host-storage-title">
         <div className="host-storage-heading">
@@ -186,120 +777,138 @@ export default function HostPortalPage({
         )}
       </section>
 
-      <section className="panel host-shops-panel">
-        <div className="stock-toolbar host-shop-toolbar">
-          <div className="section-title">
-            <div className="section-icon icon-purple">
-              <svg viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M3 9l9-6 9 6v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9z" />
-                <path d="M9 22V12h6v10" />
-              </svg>
-            </div>
-            <div>
-              <h2>Registered Shops</h2>
-              <p>Shop accounts and their inventory, worker, and sales totals.</p>
-            </div>
-          </div>
-          <label className="host-search">
-            <span className="sr-only">Search shops</span>
-            <input
-              type="search"
-              value={search}
-              onChange={(event) => setSearch(event.target.value)}
-              placeholder="Search shops..."
-            />
-          </label>
-        </div>
-
-        <div className="table-scroll">
-          <table className="data-table host-shops-table">
-            <thead>
-              <tr>
-                <th>SHOP NAME</th>
-                <th>OWNER NAME</th>
-                <th>PHONE NUMBER</th>
-                <th>REGISTERED DATE</th>
-                <th>DATA SUMMARY</th>
-                <th>ACTION</th>
-              </tr>
-            </thead>
-            <tbody>
-              {visibleShops.length > 0 ? (
-                visibleShops.map((shop) => (
-                  <tr key={shop.id}>
-                    <td><strong>{shop.shop_name}</strong></td>
-                    <td>{shop.owner_name}</td>
-                    <td><code>{shop.phone_number}</code></td>
-                    <td>{formatCreatedDate(shop.created_at)}</td>
-                    <td>{shop.stock_count} items · {shop.worker_count} workers · {shop.bill_count} bills</td>
-                    <td>
-                      <button
-                        type="button"
-                        className="button host-delete-button"
-                        onClick={() => {
-                          setError('')
-                          setSelectedShop(shop)
-                        }}
-                      >
-                        Delete Shop
-                      </button>
-                    </td>
-                  </tr>
-                ))
-              ) : (
-                <tr>
-                  <td className="history-empty" colSpan={6}>
-                    {overview?.shops.length
-                      ? 'No shops match your search.'
-                      : 'No shop accounts have registered yet.'}
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-      </section>
-
-      {selectedShop && (
+      {suspendTarget && (
         <div
-          className="modal-backdrop host-delete-backdrop"
+          className="host-modal-backdrop"
           role="presentation"
           onMouseDown={(event) => {
-            if (!deleting && event.target === event.currentTarget) setSelectedShop(null)
+            if (!modalSubmitting && event.target === event.currentTarget) {
+              setSuspendTarget(null)
+              setModalError('')
+            }
           }}
         >
           <section
-            className="panel host-delete-modal"
+            className="host-modal"
             role="dialog"
             aria-modal="true"
-            aria-labelledby="delete-shop-title"
+            aria-labelledby="host-suspend-modal-title"
           >
-            <h2 id="delete-shop-title">Permanently delete {selectedShop.shop_name}?</h2>
-            <p>
-              Deleting <strong>{selectedShop.shop_name}</strong> will permanently delete the
-              shop account and all its stock items, categories, workers, bills, and bill items
-              from the database.
-              This action cannot be undone.
-            </p>
-            {error && <p className="form-error" role="alert">{error}</p>}
-            <div className="host-delete-actions">
+            <header className="host-modal-header">
+              <div>
+                <h2 id="host-suspend-modal-title">
+                  {suspendIsUnsuspend
+                    ? `Unsuspend ${suspendTarget.shop_name}?`
+                    : `Suspend ${suspendTarget.shop_name}?`}
+                </h2>
+                <p>
+                  {suspendIsUnsuspend
+                    ? `This will immediately restore access for ${suspendTarget.shop_name} based on their current plan and expiry date.`
+                    : `This will immediately lock ${suspendTarget.shop_name} out of all shop pages and data until you unsuspend them. No data will be deleted.`}
+                </p>
+              </div>
               <button
                 type="button"
-                className="button button-secondary"
-                onClick={() => setSelectedShop(null)}
-                disabled={deleting}
+                className="host-modal-close"
+                aria-label="Close dialog"
+                disabled={modalSubmitting}
+                onClick={() => {
+                  setSuspendTarget(null)
+                  setModalError('')
+                }}
+              >
+                ×
+              </button>
+            </header>
+            {modalError && <p className="form-error" role="alert">{modalError}</p>}
+            <footer className="host-modal-footer">
+              <button
+                type="button"
+                className="host-modal-btn-cancel"
+                disabled={modalSubmitting}
+                onClick={() => {
+                  setSuspendTarget(null)
+                  setModalError('')
+                }}
               >
                 Cancel
               </button>
               <button
                 type="button"
-                className="button host-delete-button"
-                onClick={handleDelete}
-                disabled={deleting}
+                className={suspendIsUnsuspend ? 'host-modal-btn-unsuspend' : 'host-modal-btn-suspend'}
+                disabled={modalSubmitting}
+                onClick={() => void handleConfirmSuspendToggle()}
               >
-                {deleting ? 'Deleting...' : 'Confirm Delete Shop'}
+                {modalSubmitting
+                  ? (suspendIsUnsuspend ? 'Restoring...' : 'Suspending...')
+                  : (suspendIsUnsuspend ? 'Confirm Unsuspend' : 'Confirm Suspend')}
               </button>
-            </div>
+            </footer>
+          </section>
+        </div>
+      )}
+
+      {deleteTarget && (
+        <div
+          className="host-modal-backdrop"
+          role="presentation"
+          onMouseDown={(event) => {
+            if (!modalSubmitting && event.target === event.currentTarget) {
+              setDeleteTarget(null)
+              setModalError('')
+            }
+          }}
+        >
+          <section
+            className="host-modal is-danger"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="delete-shop-title"
+          >
+            <header className="host-modal-header">
+              <div>
+                <h2 id="delete-shop-title">Permanently delete {deleteTarget.shop_name}?</h2>
+                <p>
+                  Deleting <strong>{deleteTarget.shop_name}</strong> will permanently delete the
+                  shop account and all its stock items, categories, workers, bills, and bill items
+                  from the database. This action cannot be undone.
+                </p>
+              </div>
+              <button
+                type="button"
+                className="host-modal-close"
+                aria-label="Close dialog"
+                disabled={modalSubmitting}
+                onClick={() => {
+                  setDeleteTarget(null)
+                  setModalError('')
+                }}
+              >
+                ×
+              </button>
+            </header>
+            {modalError && <p className="form-error" role="alert">{modalError}</p>}
+            <footer className="host-modal-footer">
+              <button
+                type="button"
+                className="host-modal-btn-cancel"
+                disabled={modalSubmitting}
+                onClick={() => {
+                  setDeleteTarget(null)
+                  setModalError('')
+                }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="host-modal-btn-danger"
+                disabled={modalSubmitting}
+                onClick={() => void handleConfirmDelete()}
+              >
+                {modalSubmitting ? 'Deleting...' : 'Confirm Delete Shop'}
+              </button>
+            </footer>
           </section>
         </div>
       )}

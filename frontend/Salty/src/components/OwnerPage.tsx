@@ -4,6 +4,7 @@ import type { AuthUser } from '../types'
 
 interface OwnerPageProps {
   user: AuthUser
+  isReadOnly?: boolean
   onLogoChange: (brandLogoDataUrl: string | null) => void
 }
 
@@ -76,7 +77,7 @@ async function prepareBrandLogo(file: File): Promise<string> {
   throw new Error('The compressed logo is still too large. Choose a simpler image and try again.')
 }
 
-export default function OwnerPage({ user, onLogoChange }: OwnerPageProps) {
+export default function OwnerPage({ user, isReadOnly = false, onLogoChange }: OwnerPageProps) {
   const [ownerToken, setOwnerToken] = useState(
     () => api.getStoredOwnerToken(user.id)?.token ?? null,
   )
@@ -249,6 +250,11 @@ export default function OwnerPage({ user, onLogoChange }: OwnerPageProps) {
 
       {error && <p className="form-error" role="alert">{error}</p>}
       {message && <p className="status-message" role="status">{message}</p>}
+      {isReadOnly && (
+        <p className="sub-inline-readonly" role="status">
+          Read-only mode — renew your plan to upload a logo or change your Owner Sudo Password.
+        </p>
+      )}
 
       <section className="panel owner-settings-card" aria-labelledby="owner-logo-title">
         <div>
@@ -275,14 +281,14 @@ export default function OwnerPage({ user, onLogoChange }: OwnerPageProps) {
             />
           </label>
           <div className="owner-card-actions">
-            <button type="submit" className="button button-primary" disabled={savingLogo}>
+            <button type="submit" className="button button-primary" disabled={savingLogo || isReadOnly}>
               {savingLogo ? 'Saving...' : 'Upload Logo'}
             </button>
             <button
               type="button"
               className="button button-secondary"
               onClick={resetLogo}
-              disabled={savingLogo || !logoDataUrl}
+              disabled={savingLogo || !logoDataUrl || isReadOnly}
             >
               Reset to Default Logo
             </button>
@@ -339,7 +345,7 @@ export default function OwnerPage({ user, onLogoChange }: OwnerPageProps) {
             />
             <small className="auth-field-hint">Used only to ensure the new sudo password is different.</small>
           </label>
-          <button type="submit" className="button button-primary" disabled={savingPassword}>
+          <button type="submit" className="button button-primary" disabled={savingPassword || isReadOnly}>
             {savingPassword ? 'Changing...' : 'Change Sudo Password'}
           </button>
         </form>

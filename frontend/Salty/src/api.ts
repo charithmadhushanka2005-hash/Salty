@@ -7,6 +7,8 @@ import type {
   Category,
   ExchangeBillCreate,
   HostOverview,
+  HostShopSummary,
+  HostSubscriptionUpdate,
   OwnerVerifySudoResponse,
   PaymentMethod,
   ReturnLookupResponse,
@@ -85,11 +87,13 @@ const OWNER_TOKEN_STORAGE_KEY = 'salty_owner_unlock'
 
 export class ApiError extends Error {
   status: number
+  code?: string
 
-  constructor(message: string, status: number) {
+  constructor(message: string, status: number, code?: string) {
     super(message)
     this.name = 'ApiError'
     this.status = status
+    this.code = code
   }
 }
 
@@ -166,9 +170,11 @@ const RETRYABLE_STATUS_CODES = new Set([502, 503, 504])
 
 type StatusListener = (status: string) => void
 type UnauthorizedListener = () => void
+type SubscriptionErrorListener = (code: 'ACCOUNT_SUSPENDED' | 'PLAN_EXPIRED') => void
 
 const statusListeners = new Set<StatusListener>()
 const unauthorizedListeners = new Set<UnauthorizedListener>()
+const subscriptionErrorListeners = new Set<SubscriptionErrorListener>()
 const wakingRequestIds = new Set<number>()
 let nextRequestId = 0
 let currentStatus = ''
@@ -270,6 +276,20 @@ export function subscribeUnauthorized(listener: UnauthorizedListener): () => voi
   }
 }
 
+export function subscribeSubscriptionError(listener: SubscriptionErrorListener): () => void {
+  subscriptionErrorListeners.add(listener)
+  return () => {
+    subscriptionErrorListeners.delete(listener)
+  }
+}
+
+function notifySubscriptionError(code: string | undefined): void {
+  if (code !== 'ACCOUNT_SUSPENDED' && code !== 'PLAN_EXPIRED') return
+  for (const listener of subscriptionErrorListeners) {
+    listener(code)
+  }
+}
+
 function notifyUnauthorized(): void {
   clearAuthSession()
   for (const listener of unauthorizedListeners) {
@@ -335,6 +355,7 @@ interface ApiErrorDetail {
 
 interface ApiErrorResponse {
   detail?: string | ApiErrorDetail[]
+  code?: string
 }
 
 interface ApiStockItem {
@@ -498,7 +519,11 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
     const message = Array.isArray(detail)
       ? detail.map((entry) => entry.msg).join(' ')
       : detail
-    throw new ApiError(message || `Request failed (${response.status}).`, response.status)
+    const code = typeof body?.code === 'string' ? body.code : undefined
+    if (response.status === 403 && code) {
+      notifySubscriptionError(code)
+    }
+    throw new ApiError(message || `Request failed (${response.status}).`, response.status, code)
   }
   if (response.status === 204) return undefined as T
   return await (response.json() as Promise<T>)
@@ -852,6 +877,28 @@ export async function fetchHostOverview(): Promise<HostOverview> {
 
 export async function deleteShopAsHost(shopId: number): Promise<void> {
   await apiFetch<void>(`/host/shops/${shopId}`, { method: 'DELETE' })
+}
+
+export async function updateHostShopSubscription(
+  shopId: number,
+  payload: HostSubscriptionUpdate,
+): Promise<HostShopSummary> {
+  return apiFetch<HostShopSummary>(`/host/shops/${shopId}/subscription`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  })
+}
+
+export async function suspendHostShop(shopId: number): Promise<HostShopSummary> {
+  return apiFetch<HostShopSummary>(`/host/shops/${shopId}/suspend`, {
+    method: 'POST',
+  })
+}
+
+export async function unsuspendHostShop(shopId: number): Promise<HostShopSummary> {
+  return apiFetch<HostShopSummary>(`/host/shops/${shopId}/unsuspend`, {
+    method: 'POST',
+  })
 }
 
 export async function getHealth(): Promise<HealthStatus> {

@@ -116,6 +116,50 @@ export interface Bill {
 
 export type UserRole = 'owner' | 'host'
 
+export type PlanTier = 'mini' | 'medium' | 'large'
+export type AccessStatus = 'active' | 'suspended'
+export type EffectiveSubscriptionStatus = 'active' | 'trial' | 'expired' | 'suspended'
+export type SubscriptionFeatureKey =
+  | 'returns_exchange'
+  | 'dashboard_extended_periods'
+  | 'bank_commission'
+  | 'pdf_full_suite'
+  | 'backup_restore'
+
+export interface SubscriptionLimits {
+  max_workers: number | null
+  max_items_per_category: number | null
+  max_workers_override: number | null
+  max_items_per_category_override: number | null
+}
+
+export interface SubscriptionFeatures {
+  returns_exchange: boolean
+  dashboard_extended_periods: boolean
+  bank_commission: boolean
+  pdf_full_suite: boolean
+  backup_restore: boolean
+}
+
+export interface SubscriptionUsage {
+  workers_count: number
+  total_stock_items: number
+  category_counts: Record<string, number>
+}
+
+export interface ShopSubscription {
+  plan: PlanTier
+  is_trial: boolean
+  access_status: AccessStatus
+  effective_status: EffectiveSubscriptionStatus
+  plan_expires_at: string | null
+  days_remaining: number | null
+  limits: SubscriptionLimits
+  features: SubscriptionFeatures
+  usage: SubscriptionUsage
+  admin_note?: string | null
+}
+
 export interface AuthUser {
   id: number
   shop_name: string
@@ -124,6 +168,7 @@ export interface AuthUser {
   role: UserRole | string
   card_commission_rate: number
   brand_logo_data_url?: string | null
+  subscription?: ShopSubscription | null
 }
 
 export interface OwnerVerifySudoResponse {
@@ -146,6 +191,18 @@ export interface HostShopSummary {
   stock_count: number
   worker_count: number
   bill_count: number
+  subscription: ShopSubscription
+}
+
+export interface HostSubscriptionUpdate {
+  plan?: PlanTier
+  is_trial?: boolean
+  plan_expires_at?: string | null
+  extend_days?: number
+  clear_expiry?: boolean
+  max_workers_override?: number | null
+  max_items_per_category_override?: number | null
+  admin_note?: string | null
 }
 
 export interface HostOverview {

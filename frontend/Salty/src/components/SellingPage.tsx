@@ -5,12 +5,15 @@ import type {
   PaymentMethod,
   ReturnLookupResponse,
   ShopCategory,
+  ShopSubscription,
   StockItem,
   Worker,
 } from '../types'
 import * as api from '../api'
 import { openSmsBill, openWhatsAppBill } from '../utils/billMessaging'
 import { normalizeItemCode } from '../utils/itemCode'
+import { hasFeature } from '../utils/planAccess'
+import type { UpgradePromptContext } from './UpgradeModal'
 
 interface SellingPageProps {
   shopName: string
@@ -22,6 +25,9 @@ interface SellingPageProps {
   stock: StockItem[]
   workers: Worker[]
   bills: Bill[]
+  subscription?: ShopSubscription | null
+  isReadOnly?: boolean
+  onOpenUpgrade: (prompt: UpgradePromptContext) => void
   onRefresh: () => Promise<void>
 }
 
@@ -153,8 +159,17 @@ export default function SellingPage({
   stock,
   workers,
   bills,
+  subscription = null,
+  isReadOnly = false,
+  onOpenUpgrade,
   onRefresh,
 }: SellingPageProps) {
+  const returnsExchangeAllowed = hasFeature(subscription, 'returns_exchange')
+  const openReturnsUpgrade = () => onOpenUpgrade({
+    title: 'Returns & Exchange requires Medium Scale',
+    description: 'The 10-day Returns & Exchange workflow is available on Medium Scale and Large Scale plans. Past bills and returns remain readable.',
+    requiredPlan: 'medium',
+  })
   const initialWorker = workers[0]?.id ?? ''
   const [defaultWorkerState, setDefaultWorkerId] = useState(initialWorker)
   const defaultWorkerId = workers.some((worker) => worker.id === defaultWorkerState)
@@ -355,6 +370,7 @@ export default function SellingPage({
 
   async function generateBill(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    if (isReadOnly) return
     const nextErrors: Record<string, RowErrors> = {}
     const normalizedRows = rows.map((row) => {
       const quantity = Number(row.quantity)
@@ -492,6 +508,11 @@ export default function SellingPage({
   }
 
   async function handleLookupOriginalBill() {
+    if (!returnsExchangeAllowed) {
+      openReturnsUpgrade()
+      return
+    }
+    if (isReadOnly) return
     const digits = billIdDigits.replace(/\D/g, '')
     if (!digits) {
       setExchangeLookupError('Enter the numeric bill ID (e.g., 1005 or 10001).')
@@ -1116,7 +1137,10 @@ export default function SellingPage({
             </button>
           </section>
 
-          <section className="panel exchange-lookup-card" aria-labelledby="exchange-section-title">
+          <section
+            className={`panel exchange-lookup-card ${!returnsExchangeAllowed ? 'sub-locked-card' : ''}`}
+            aria-labelledby="exchange-section-title"
+          >
             <div className="exchange-lookup-header">
               <div className="section-title">
                 <div className="section-icon exchange-lookup-icon">
@@ -1124,52 +1148,82 @@ export default function SellingPage({
                 </div>
                 <div>
                   <h2 id="exchange-section-title">Returns / Exchange (10-Day Policy)</h2>
-                  <p>Enter a bill number from the last 10 days to open the return &amp; exchange window.</p>
+                  <p>
+                    {returnsExchangeAllowed
+                      ? 'Enter a bill number from the last 10 days to open the return & exchange window.'
+                      : 'Upgrade to Medium Scale to process 10-day returns and exchanges. Past returns remain readable.'}
+                  </p>
                 </div>
               </div>
-              <span className="exchange-lookup-policy-pill">10-Day Policy</span>
+              {returnsExchangeAllowed ? (
+                <span className="exchange-lookup-policy-pill">10-Day Policy</span>
+              ) : (
+                <button
+                  type="button"
+                  className="sub-feature-lock-badge"
+                  onClick={openReturnsUpgrade}
+                >
+                  🔒 Medium Plan
+                </button>
+              )}
             </div>
 
-            <div className="exchange-lookup-form-row">
-              <div className="exchange-lookup-prefix-wrap">
-                <span className="exchange-lookup-prefix">BILL-</span>
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  className="exchange-lookup-input"
-                  placeholder="e.g. 1005 or 10001"
-                  aria-label="Original bill number digits"
-                  value={billIdDigits}
-                  onChange={(event) => {
-                    const raw = event.target.value.replace(/^bill-/i, '')
-                    setBillIdDigits(raw.replace(/\D/g, ''))
-                    setExchangeLookupError('')
-                  }}
-                  onPaste={(event) => {
-                    event.preventDefault()
-                    const pasted = event.clipboardData.getData('text').trim().replace(/^bill-/i, '')
-                    setBillIdDigits(pasted.replace(/\D/g, ''))
-                    setExchangeLookupError('')
-                  }}
-                  onKeyDown={(event) => {
-                    if (event.key === 'Enter') {
-                      event.preventDefault()
-                      void handleLookupOriginalBill()
-                    }
-                  }}
-                />
+            {returnsExchangeAllowed ? (
+              <>
+                <div className="exchange-lookup-form-row">
+                  <div className="exchange-lookup-prefix-wrap">
+                    <span className="exchange-lookup-prefix">BILL-</span>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      className="exchange-lookup-input"
+                      placeholder="e.g. 1005 or 10001"
+                      aria-label="Original bill number digits"
+                      disabled={isReadOnly}
+                      value={billIdDigits}
+                      onChange={(event) => {
+                        const raw = event.target.value.replace(/^bill-/i, '')
+                        setBillIdDigits(raw.replace(/\D/g, ''))
+                        setExchangeLookupError('')
+                      }}
+                      onPaste={(event) => {
+                        event.preventDefault()
+                        const pasted = event.clipboardData.getData('text').trim().replace(/^bill-/i, '')
+                        setBillIdDigits(pasted.replace(/\D/g, ''))
+                        setExchangeLookupError('')
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter') {
+                          event.preventDefault()
+                          void handleLookupOriginalBill()
+                        }
+                      }}
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    className="button exchange-lookup-find-btn"
+                    disabled={lookingUpBill || isReadOnly}
+                    onClick={() => void handleLookupOriginalBill()}
+                  >
+                    {lookingUpBill ? 'Finding...' : 'Find Bill'}
+                  </button>
+                </div>
+                {exchangeLookupError && (
+                  <p className="exchange-lookup-error" role="alert">{exchangeLookupError}</p>
+                )}
+              </>
+            ) : (
+              <div className="sub-locked-panel-row">
+                <span>10-day returns &amp; exchanges are unlocked on the Medium Scale plan.</span>
+                <button
+                  type="button"
+                  className="sub-upgrade-inline-btn"
+                  onClick={openReturnsUpgrade}
+                >
+                  Unlock Returns / Exchange
+                </button>
               </div>
-              <button
-                type="button"
-                className="button exchange-lookup-find-btn"
-                disabled={lookingUpBill}
-                onClick={() => void handleLookupOriginalBill()}
-              >
-                {lookingUpBill ? 'Finding...' : 'Find Bill'}
-              </button>
-            </div>
-            {exchangeLookupError && (
-              <p className="exchange-lookup-error" role="alert">{exchangeLookupError}</p>
             )}
           </section>
         </div>
@@ -1216,8 +1270,8 @@ export default function SellingPage({
               )}
             </p>
           )}
-          <button type="submit" className="button button-primary generate-button" disabled={workers.length === 0 || stock.length === 0 || savingBill || completedBill !== null}>
-            {savingBill ? 'Saving bill...' : editingBill ? 'Save Changes' : 'Complete Bill'} <span>→</span>
+          <button type="submit" className="button button-primary generate-button" disabled={isReadOnly || workers.length === 0 || stock.length === 0 || savingBill || completedBill !== null}>
+            {isReadOnly ? 'Read-Only Mode' : savingBill ? 'Saving bill...' : editingBill ? 'Save Changes' : 'Complete Bill'} <span>→</span>
           </button>
           <div className="secure-note">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3m-4 4v3" /></svg>
@@ -1810,6 +1864,7 @@ export default function SellingPage({
                 type="button"
                 className="exchange-modal-complete-btn"
                 disabled={
+                  isReadOnly ||
                   savingExchange ||
                   returnCart.length === 0 ||
                   exchangeNewCart.length === 0 ||
@@ -2072,6 +2127,7 @@ export default function SellingPage({
                   <button
                     type="button"
                     className="button completed-action-edit"
+                    disabled={isReadOnly}
                     onClick={() => startEditingBill(completedBill)}
                   >
                     Edit Bill

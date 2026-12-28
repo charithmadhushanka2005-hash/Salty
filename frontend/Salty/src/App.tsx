@@ -5,17 +5,21 @@ import HostPortalPage from './components/HostPortalPage'
 import OwnerPage from './components/OwnerPage'
 import SellingPage from './components/SellingPage'
 import StockQuantityPage from './components/StockQuantityPage'
+import UpgradeModal, { type UpgradePromptContext } from './components/UpgradeModal'
 import WorkersPage from './components/WorkersPage'
 import YearlyReportBanner from './components/YearlyReportBanner'
+import { SUPPORT_CONTACT } from './constants/contact'
 import type {
   AuthResponse,
   AuthUser,
   Bill,
   HostOverview,
+  HostShopSummary,
   ShopCategory,
   StockItem,
   Worker,
 } from './types'
+import { getEffectiveStatus, getPlanLabel } from './utils/planAccess'
 import * as api from './api'
 import './App.css'
 
@@ -40,7 +44,9 @@ function App() {
   const [retryCount, setRetryCount] = useState(0)
   const [syncing, setSyncing] = useState(false)
   const [connectionStatus, setConnectionStatus] = useState(() => api.getConnectionStatus())
+  const [upgradePrompt, setUpgradePrompt] = useState<UpgradePromptContext | null>(null)
   const apiErrorRef = useRef(apiError)
+  const refreshingUserRef = useRef(false)
 
   const handleLogout = useCallback(() => {
     api.clearAuthSession()
@@ -53,10 +59,31 @@ function App() {
     setHostStorage(null)
     setHealth(null)
     setApiError('')
+    setUpgradePrompt(null)
     setPage('Selling Page')
     setLoading(false)
     setRetryCount(0)
     setSyncing(false)
+  }, [])
+
+  const openUpgradeModal = useCallback((prompt: UpgradePromptContext) => {
+    setUpgradePrompt(prompt)
+  }, [])
+
+  const refreshCurrentUser = useCallback(async () => {
+    const sessionToken = api.getStoredAuthToken()
+    if (!sessionToken || refreshingUserRef.current) return
+    refreshingUserRef.current = true
+    try {
+      const verifiedUser = await api.fetchCurrentUser()
+      if (api.getStoredAuthToken() !== sessionToken) return
+      api.updateStoredAuthUser(verifiedUser)
+      setCurrentUser(verifiedUser)
+    } catch {
+      // Ignore secondary refresh failures; original error is already surfaced to the user.
+    } finally {
+      refreshingUserRef.current = false
+    }
   }, [])
 
   const handleLogoChanged = useCallback((brandLogoDataUrl: string | null) => {
@@ -70,6 +97,12 @@ function App() {
 
   useEffect(() => api.subscribeConnectionStatus(setConnectionStatus), [])
   useEffect(() => api.subscribeUnauthorized(handleLogout), [handleLogout])
+  useEffect(
+    () => api.subscribeSubscriptionError(() => {
+      void refreshCurrentUser()
+    }),
+    [refreshCurrentUser],
+  )
   useEffect(() => {
     const validateSession = () => {
       if (document.visibilityState === 'visible' && !api.getStoredAuthToken() && currentUser) {
@@ -189,6 +222,16 @@ function App() {
     })
   }, [])
 
+  const handleShopUpdated = useCallback((updatedShop: HostShopSummary) => {
+    setHostOverview((current) => {
+      if (!current) return current
+      return {
+        ...current,
+        shops: current.shops.map((shop) => shop.id === updatedShop.id ? updatedShop : shop),
+      }
+    })
+  }, [])
+
   useEffect(() => {
     let active = true
     const sessionToken = api.getStoredAuthToken()
@@ -232,17 +275,23 @@ function App() {
           if (active && api.getStoredAuthToken() === sessionToken) setLoading(false)
         })
     } else {
-      Promise.all([
-        api.fetchCurrentUser(),
-        api.getStock(),
-        api.fetchCategories(),
-        api.getWorkers(),
-        api.getAllBills({ days: 10 }),
-        api.getHealth(),
-      ])
-        .then(([verifiedUser, nextStock, nextCategories, nextWorkers, nextBills, nextHealth]) => {
+      api.fetchCurrentUser()
+        .then(async (verifiedUser) => {
           if (!active || api.getStoredAuthToken() !== sessionToken) return
+          api.updateStoredAuthUser(verifiedUser)
           setCurrentUser(verifiedUser)
+          if (getEffectiveStatus(verifiedUser) === 'suspended') {
+            setApiError('')
+            return
+          }
+          const [nextStock, nextCategories, nextWorkers, nextBills, nextHealth] = await Promise.all([
+            api.getStock(),
+            api.fetchCategories(),
+            api.getWorkers(),
+            api.getAllBills({ days: 10 }),
+            api.getHealth(),
+          ])
+          if (!active || api.getStoredAuthToken() !== sessionToken) return
           setStock(nextStock)
           setCategories(nextCategories)
           setWorkers(nextWorkers)
@@ -251,9 +300,12 @@ function App() {
           setApiError('')
         })
         .catch((error: unknown) => {
-          if (active && api.getStoredAuthToken() === sessionToken) {
-            setApiError(error instanceof Error ? error.message : 'Could not load shop data.')
+          if (!active || api.getStoredAuthToken() !== sessionToken) return
+          if (error instanceof api.ApiError && error.code === 'ACCOUNT_SUSPENDED') {
+            setApiError('')
+            return
           }
+          setApiError(error instanceof Error ? error.message : 'Could not load shop data.')
         })
         .finally(() => {
           if (active && api.getStoredAuthToken() === sessionToken) setLoading(false)
@@ -350,8 +402,55 @@ function App() {
 
   const isHost = currentUser.role === 'host'
   const isOwner = currentUser.role === 'owner'
+  const subscription = currentUser.subscription ?? null
+  const effectiveStatus = getEffectiveStatus(currentUser)
+  const isSuspended = !isHost && effectiveStatus === 'suspended'
+  const isExpired = !isHost && effectiveStatus === 'expired'
+  const isTrial = !isHost && effectiveStatus === 'trial'
+  const trialDaysLeft = subscription?.days_remaining ?? null
+
+  if (isSuspended) {
+    return (
+      <div className="sub-suspended-screen" role="alert">
+        <div className="sub-suspended-card">
+          <div className="sub-suspended-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24">
+              <rect x="4" y="11" width="16" height="10" rx="2" />
+              <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+            </svg>
+          </div>
+          <span className="sub-suspended-badge">ACCOUNT SUSPENDED</span>
+          <h1>Your shop account is currently suspended</h1>
+          <p className="sub-suspended-copy">
+            Access to <strong>{currentUser.shop_name}</strong> has been paused by the platform administrator.
+            All your shop data remains safely preserved. Please contact support to reactivate your account.
+          </p>
+          <div className="sub-suspended-contact">
+            <div><span>Phone &amp; WhatsApp</span><strong>{SUPPORT_CONTACT.phone}</strong></div>
+            <div><span>Email</span><strong>{SUPPORT_CONTACT.email}</strong></div>
+            <div><span>Address</span><strong>{SUPPORT_CONTACT.address}</strong></div>
+            <div><span>Hours</span><strong>{SUPPORT_CONTACT.hours}</strong></div>
+          </div>
+          <div className="sub-suspended-actions">
+            <a
+              href={SUPPORT_CONTACT.whatsappUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="sub-suspended-btn-primary"
+            >
+              WhatsApp Support
+            </a>
+            <button type="button" className="sub-suspended-btn-secondary" onClick={handleLogout}>
+              Sign Out
+            </button>
+          </div>
+        </div>
+      </div>
+    )
+  }
+
   const brandTitle = isHost ? 'Salty Host Portal' : currentUser.shop_name
-  const brandSubtitle = isHost ? 'PLATFORM ADMINISTRATION' : 'RETAIL MANAGER'
+  const brandSubtitle = isHost ? 'PLATFORM ADMINISTRATION' : `${getPlanLabel(subscription?.plan).toUpperCase()} PLAN`
   const navigationPages: Page[] = [
     'Dashboard',
     'Selling Page',
@@ -462,9 +561,62 @@ function App() {
                 onRefresh={refreshData}
                 onLogout={handleLogout}
                 onShopDeleted={handleShopDeleted}
+                onShopUpdated={handleShopUpdated}
               />
             ) : (
               <>
+                {isExpired && (
+                  <div className="sub-banner sub-banner-expired" role="alert">
+                    <div className="sub-banner-copy">
+                      <strong>Your plan has expired — read-only mode.</strong>
+                      <span>
+                        You can still view past records and download PDFs. Contact us ({SUPPORT_CONTACT.phone} · {SUPPORT_CONTACT.email}) to renew.
+                      </span>
+                    </div>
+                    <a
+                      href={SUPPORT_CONTACT.whatsappUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="sub-banner-cta"
+                    >
+                      Renew via WhatsApp
+                    </a>
+                  </div>
+                )}
+                {isTrial && (
+                  <div
+                    className={`sub-banner sub-banner-trial ${trialDaysLeft !== null && trialDaysLeft <= 7 ? 'is-urgent' : ''}`}
+                    role="status"
+                  >
+                    <div className="sub-banner-copy">
+                      <span className="sub-trial-pill">
+                        Medium Free Trial — {trialDaysLeft === null
+                          ? 'Active'
+                          : trialDaysLeft <= 0
+                            ? 'Ends today'
+                            : trialDaysLeft === 1
+                              ? '1 day left'
+                              : `${trialDaysLeft} days left`}
+                      </span>
+                      <span>
+                        {trialDaysLeft !== null && trialDaysLeft <= 7
+                          ? 'Your trial ends soon. Choose a plan to keep editing and avoid read-only mode.'
+                          : 'You have full Medium Scale access during your free trial.'}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      className="sub-banner-link"
+                      onClick={() => openUpgradeModal({
+                        title: 'Choose a plan before your trial ends',
+                        description: 'Pick Mini Scale or Medium Scale to keep your shop running smoothly after your 30-day free trial.',
+                        requiredPlan: 'medium',
+                      })}
+                    >
+                      View Plans
+                    </button>
+                  </div>
+                )}
                 {page !== 'Dashboard' && page !== 'Owner' && (
                   <YearlyReportBanner
                     variant="compact"
@@ -473,7 +625,11 @@ function App() {
                   />
                 )}
                 {page === 'Owner' && isOwner && (
-                  <OwnerPage user={currentUser} onLogoChange={handleLogoChanged} />
+                  <OwnerPage
+                    user={currentUser}
+                    isReadOnly={isExpired}
+                    onLogoChange={handleLogoChanged}
+                  />
                 )}
                 {page === 'Selling Page' && (
                   <SellingPage
@@ -487,6 +643,9 @@ function App() {
                     stock={stock}
                     workers={workers}
                     bills={bills}
+                    subscription={subscription}
+                    isReadOnly={isExpired}
+                    onOpenUpgrade={openUpgradeModal}
                     onRefresh={refreshData}
                   />
                 )}
@@ -499,6 +658,9 @@ function App() {
                     shopPhoneNumber={currentUser.phone_number}
                     items={stock}
                     categories={categories}
+                    subscription={subscription}
+                    isReadOnly={isExpired}
+                    onOpenUpgrade={openUpgradeModal}
                     onRefreshCategories={refreshCategories}
                     onRefresh={refreshData}
                   />
@@ -515,11 +677,17 @@ function App() {
                     onSaveCommissionRate={async (rate) => {
                       const sessionToken = api.getStoredAuthToken()
                       const updatedUser = await api.updateShopSettings(rate)
-                      if (api.getStoredAuthToken() === sessionToken) setCurrentUser(updatedUser)
+                      if (api.getStoredAuthToken() === sessionToken) {
+                        api.updateStoredAuthUser(updatedUser)
+                        setCurrentUser(updatedUser)
+                      }
                     }}
                     stock={stock}
                     bills={bills}
                     workers={workers}
+                    subscription={subscription}
+                    isReadOnly={isExpired}
+                    onOpenUpgrade={openUpgradeModal}
                     onRefresh={refreshData}
                   />
                 )}
@@ -531,6 +699,9 @@ function App() {
                     ownerName={currentUser.owner_name}
                     shopPhoneNumber={currentUser.phone_number}
                     workers={workers}
+                    subscription={subscription}
+                    isReadOnly={isExpired}
+                    onOpenUpgrade={openUpgradeModal}
                     onAddWorker={addWorker}
                     onEditWorker={editWorker}
                     onDeleteWorker={deleteWorker}
@@ -556,6 +727,11 @@ function App() {
                   : 'Connected to the shop database'}
         </span>
       </footer>
+      <UpgradeModal
+        prompt={upgradePrompt}
+        currentPlan={subscription?.plan}
+        onClose={() => setUpgradePrompt(null)}
+      />
     </div>
   )
 }
