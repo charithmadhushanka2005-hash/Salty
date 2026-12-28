@@ -426,10 +426,9 @@ function App() {
             All your shop data remains safely preserved. Please contact support to reactivate your account.
           </p>
           <div className="sub-suspended-contact">
-            <div><span>Phone &amp; WhatsApp</span><strong>{SUPPORT_CONTACT.phone}</strong></div>
-            <div><span>Email</span><strong>{SUPPORT_CONTACT.email}</strong></div>
-            <div><span>Address</span><strong>{SUPPORT_CONTACT.address}</strong></div>
-            <div><span>Hours</span><strong>{SUPPORT_CONTACT.hours}</strong></div>
+            <div><span>Phone &amp; WhatsApp</span><strong><a href={SUPPORT_CONTACT.telUrl} className="sub-contact-link">{SUPPORT_CONTACT.phone}</a></strong></div>
+            <div><span>Email</span><strong><a href={SUPPORT_CONTACT.emailUrl} className="sub-contact-link">{SUPPORT_CONTACT.email}</a></strong></div>
+            <div className="sub-contact-span-full"><span>Hours</span><strong>{SUPPORT_CONTACT.hours}</strong></div>
           </div>
           <div className="sub-suspended-actions">
             <a
@@ -570,7 +569,7 @@ function App() {
                     <div className="sub-banner-copy">
                       <strong>Your plan has expired — read-only mode.</strong>
                       <span>
-                        You can still view past records and download PDFs. Contact us ({SUPPORT_CONTACT.phone} · {SUPPORT_CONTACT.email}) to renew.
+                        You can still view past records and download PDFs. Contact us (<a href={SUPPORT_CONTACT.telUrl} className="sub-contact-link">{SUPPORT_CONTACT.phone}</a> · <a href={SUPPORT_CONTACT.emailUrl} className="sub-contact-link">{SUPPORT_CONTACT.email}</a>) to renew.
                       </span>
                     </div>
                     <a

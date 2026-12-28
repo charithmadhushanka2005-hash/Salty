@@ -11015,3 +11015,17 @@ select:focus {
     transition: none;
   }
 }
+
+.sub-contact-link {
+  color: inherit;
+  text-decoration: none;
+}
+
+.sub-contact-link:hover {
+  color: #ffb000;
+  text-decoration: underline;
+}
+
+.sub-contact-span-full {
+  grid-column: 1 / -1;
+}

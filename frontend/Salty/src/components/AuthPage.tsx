@@ -395,9 +395,8 @@ export default function AuthPage({
             <div className="welcome-footer-col">
               <h4>Contact Details</h4>
               <ul>
-                <li><strong>Phone &amp; WhatsApp:</strong> {SUPPORT_CONTACT.phone}</li>
-                <li><strong>Email:</strong> {SUPPORT_CONTACT.email}</li>
-                <li><strong>Address:</strong> {SUPPORT_CONTACT.address}</li>
+                <li><strong>Phone &amp; WhatsApp:</strong> <a href={SUPPORT_CONTACT.telUrl} className="sub-contact-link">{SUPPORT_CONTACT.phone}</a></li>
+                <li><strong>Email:</strong> <a href={SUPPORT_CONTACT.emailUrl} className="sub-contact-link">{SUPPORT_CONTACT.email}</a></li>
                 <li><strong>Hours:</strong> {SUPPORT_CONTACT.hours}</li>
               </ul>
             </div>

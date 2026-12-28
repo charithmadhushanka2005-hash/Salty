@@ -1,9 +1,10 @@
 export const SUPPORT_CONTACT = {
-  phone: '+94 77 123 4567',
-  whatsappNumber: '94771234567',
-  whatsappUrl: 'https://wa.me/94771234567',
-  email: 'support@saltypos.lk',
-  address: 'Colombo, Sri Lanka',
+  phone: '+94 71 829 5010',
+  telUrl: 'tel:+94718295010',
+  whatsappNumber: '94718295010',
+  whatsappUrl: 'https://wa.me/94718295010',
+  email: 'finalshotw@gmail.com',
+  emailUrl: 'mailto:finalshotw@gmail.com',
   hours: 'Mon - Sat: 8:30 AM - 6:30 PM',
 } as const
 

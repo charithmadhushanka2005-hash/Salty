@@ -121,10 +121,9 @@ export default function UpgradeModal({ prompt, currentPlan, onClose }: UpgradeMo
           <div className="plan-modal-contact">
             <p className="plan-modal-contact-title">Contact us to upgrade your shop</p>
             <div className="plan-modal-contact-grid">
-              <span><strong>Phone &amp; WhatsApp:</strong> {SUPPORT_CONTACT.phone}</span>
-              <span><strong>Email:</strong> {SUPPORT_CONTACT.email}</span>
-              <span><strong>Address:</strong> {SUPPORT_CONTACT.address}</span>
-              <span><strong>Hours:</strong> {SUPPORT_CONTACT.hours}</span>
+              <span><strong>Phone &amp; WhatsApp:</strong> <a href={SUPPORT_CONTACT.telUrl} className="sub-contact-link">{SUPPORT_CONTACT.phone}</a></span>
+              <span><strong>Email:</strong> <a href={SUPPORT_CONTACT.emailUrl} className="sub-contact-link">{SUPPORT_CONTACT.email}</a></span>
+              <span className="sub-contact-span-full"><strong>Hours:</strong> {SUPPORT_CONTACT.hours}</span>
             </div>
           </div>
         </div>
