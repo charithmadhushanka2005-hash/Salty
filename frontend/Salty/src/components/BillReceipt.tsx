@@ -1,5 +1,6 @@
 import { useState } from 'react'
-import type { Bill } from '../types'
+import type { Bill, ReceiptAlign } from '../types'
+import { parseFooterLines } from '../utils/billFooterFormat'
 
 interface BillReceiptProps {
   bill: Bill
@@ -7,6 +8,8 @@ interface BillReceiptProps {
   brandLogoDataUrl: string | null
   ownerName: string
   shopPhoneNumber: string
+  billFooterText?: string | null
+  billFooterAlign?: ReceiptAlign
   title: string
   description: string
   onClose: () => void
@@ -26,12 +29,16 @@ export default function BillReceipt({
   brandLogoDataUrl,
   ownerName,
   shopPhoneNumber,
+  billFooterText,
+  billFooterAlign = 'center',
   title,
   description,
   onClose,
 }: BillReceiptProps) {
   const [pdfError, setPdfError] = useState('')
   const receiptBrand = shopName?.trim() || 'SALTY'
+  const footerLines = parseFooterLines(billFooterText)
+  const resolvedAlign: ReceiptAlign = billFooterAlign === 'left' ? 'left' : 'center'
 
   async function downloadReceipt() {
     try {
@@ -42,6 +49,8 @@ export default function BillReceipt({
         ownerName,
         shopPhoneNumber,
         bill,
+        billFooterText,
+        billFooterAlign: resolvedAlign,
       })
       setPdfError('')
     } catch (error) {
@@ -138,7 +147,28 @@ export default function BillReceipt({
               <div className="receipt-grand-total"><span>Grand total</span><strong>{formatMoney(bill.grandTotal)}</strong></div>
             </>
           )}
-          <p className="receipt-thanks">Thank you for shopping with us!</p>
+          <div className="receipt-thanks" style={{ textAlign: resolvedAlign }}>
+            {footerLines.map((line, lineIndex) => (
+              <div key={lineIndex} className={line.spans.length === 0 ? 'receipt-thanks-spacer' : undefined}>
+                {line.spans.map((span, spanIndex) => {
+                  const isBold = span.style === 'bold' || span.style === 'bolditalic'
+                  const isItalic = span.style === 'italic' || span.style === 'bolditalic'
+                  return (
+                    <span
+                      key={spanIndex}
+                      style={{
+                        fontWeight: isBold ? 700 : 400,
+                        fontStyle: isItalic ? 'italic' : 'normal',
+                        textDecoration: span.strike ? 'line-through' : 'none',
+                      }}
+                    >
+                      {span.text}
+                    </span>
+                  )
+                })}
+              </div>
+            ))}
+          </div>
         </div>
         <div className="receipt-actions">
           <button type="button" className="button button-secondary" onClick={onClose}>Done</button>

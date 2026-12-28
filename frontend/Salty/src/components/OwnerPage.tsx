@@ -1,11 +1,80 @@
-import { useRef, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import * as api from '../api'
-import type { AuthUser } from '../types'
+import type { AuthUser, ReceiptAlign, ReceiptSettings } from '../types'
+import {
+  DEFAULT_BILL_FOOTER_TEXT,
+  EXCHANGE_POLICY_FOOTER_TEMPLATE,
+  MAX_BARCODE_LABEL_NOTE_LENGTH,
+  MAX_BILL_FOOTER_LENGTH,
+  applyInlineWrap,
+  applyLinePrefix,
+  formatFooterForSms,
+  formatFooterForWhatsApp,
+  parseFooterLines,
+  type FooterInlineMarker,
+} from '../utils/billFooterFormat'
+import { hasFeature } from '../utils/planAccess'
+import type { UpgradePromptContext } from './UpgradeModal'
 
 interface OwnerPageProps {
   user: AuthUser
   isReadOnly?: boolean
   onLogoChange: (brandLogoDataUrl: string | null) => void
+  onReceiptSettingsChange: (receiptSettings: ReceiptSettings) => void
+  onOpenUpgrade: (prompt: UpgradePromptContext) => void
+}
+
+type PreviewTab = 'whatsapp' | 'sms' | 'pdf'
+
+// Crisp deterministic Code 128 visual bar widths (sum = 123 modules) representing "DE001".
+const SAMPLE_BARCODE_MODULES = [
+  2, 1, 1, 2, 1, 4, // Start B
+  1, 1, 2, 3, 2, 2, // D
+  2, 1, 2, 2, 2, 2, // E
+  1, 2, 2, 2, 2, 2, // 0
+  1, 2, 2, 2, 2, 2, // 0
+  1, 2, 1, 3, 2, 2, // 1
+  2, 3, 1, 1, 2, 2, // checksum visual
+  2, 3, 3, 1, 1, 1, 2, // Stop
+]
+
+function buildBarcodeBars(modules: number[]): Array<{ x: number; width: number }> {
+  const bars: Array<{ x: number; width: number }> = []
+  let x = 0
+  for (let i = 0; i < modules.length; i += 1) {
+    const w = modules[i]
+    if (i % 2 === 0) {
+      bars.push({ x, width: w })
+    }
+    x += w
+  }
+  return bars
+}
+
+const SAMPLE_BARCODE_BARS = buildBarcodeBars(SAMPLE_BARCODE_MODULES)
+const SAMPLE_BARCODE_TOTAL_WIDTH = SAMPLE_BARCODE_MODULES.reduce((sum, w) => sum + w, 0)
+
+function renderParsedFooterLines(text: string) {
+  return parseFooterLines(text).map((line, lineIndex) => (
+    <div key={lineIndex} className={line.spans.length === 0 ? 'owner-receipt-preview-spacer' : undefined}>
+      {line.spans.map((span, spanIndex) => {
+        const isBold = span.style === 'bold' || span.style === 'bolditalic'
+        const isItalic = span.style === 'italic' || span.style === 'bolditalic'
+        return (
+          <span
+            key={spanIndex}
+            style={{
+              fontWeight: isBold ? 700 : 400,
+              fontStyle: isItalic ? 'italic' : 'normal',
+              textDecoration: span.strike ? 'line-through' : 'none',
+            }}
+          >
+            {span.text}
+          </span>
+        )
+      })}
+    </div>
+  ))
 }
 
 const MAX_LOGO_BYTES = 250_000
@@ -77,7 +146,15 @@ async function prepareBrandLogo(file: File): Promise<string> {
   throw new Error('The compressed logo is still too large. Choose a simpler image and try again.')
 }
 
-export default function OwnerPage({ user, isReadOnly = false, onLogoChange }: OwnerPageProps) {
+export default function OwnerPage({
+  user,
+  isReadOnly = false,
+  onLogoChange,
+  onReceiptSettingsChange,
+  onOpenUpgrade,
+}: OwnerPageProps) {
+  const canCustomizeFooter = hasFeature(user.subscription, 'custom_bill_footer', user.role)
+  const savedReceipt = user.receipt_settings
   const [ownerToken, setOwnerToken] = useState(
     () => api.getStoredOwnerToken(user.id)?.token ?? null,
   )
@@ -91,7 +168,35 @@ export default function OwnerPage({ user, isReadOnly = false, onLogoChange }: Ow
   const [unlocking, setUnlocking] = useState(false)
   const [savingPassword, setSavingPassword] = useState(false)
   const [savingLogo, setSavingLogo] = useState(false)
+  const [footerDraft, setFooterDraft] = useState(() => savedReceipt?.bill_footer_text ?? '')
+  const [footerAlign, setFooterAlign] = useState<ReceiptAlign>(
+    () => savedReceipt?.bill_footer_align === 'left' ? 'left' : 'center',
+  )
+  const [stickerNote, setStickerNote] = useState(() => savedReceipt?.barcode_label_note ?? '')
+  const [stickerBold, setStickerBold] = useState(() => Boolean(savedReceipt?.barcode_label_note_bold))
+  const [stickerUppercase, setStickerUppercase] = useState(
+    () => Boolean(savedReceipt?.barcode_label_note_uppercase),
+  )
+  const [previewTab, setPreviewTab] = useState<PreviewTab>('whatsapp')
+  const [savingReceipt, setSavingReceipt] = useState(false)
+  const [receiptError, setReceiptError] = useState('')
+  const [receiptMessage, setReceiptMessage] = useState('')
   const fileInput = useRef<HTMLInputElement>(null)
+  const footerTextareaRef = useRef<HTMLTextAreaElement>(null)
+
+  useEffect(() => {
+    setFooterDraft(savedReceipt?.bill_footer_text ?? '')
+    setFooterAlign(savedReceipt?.bill_footer_align === 'left' ? 'left' : 'center')
+    setStickerNote(savedReceipt?.barcode_label_note ?? '')
+    setStickerBold(Boolean(savedReceipt?.barcode_label_note_bold))
+    setStickerUppercase(Boolean(savedReceipt?.barcode_label_note_uppercase))
+  }, [
+    savedReceipt?.bill_footer_text,
+    savedReceipt?.bill_footer_align,
+    savedReceipt?.barcode_label_note,
+    savedReceipt?.barcode_label_note_bold,
+    savedReceipt?.barcode_label_note_uppercase,
+  ])
 
   function lockOwnerPage(messageText = '') {
     api.clearOwnerToken()
@@ -101,16 +206,114 @@ export default function OwnerPage({ user, isReadOnly = false, onLogoChange }: Ow
     setNewSudoPassword('')
     setConfirmSudoPassword('')
     setNormalAccountPassword('')
+    setReceiptError('')
+    setReceiptMessage('')
     setMessage(messageText)
     setError('')
   }
 
   function handleProtectedError(cause: unknown, fallback: string) {
+    if (cause instanceof api.ApiError && (cause.code === 'FEATURE_LOCKED' || cause.code === 'PLAN_EXPIRED' || cause.code === 'ACCOUNT_SUSPENDED')) {
+      setError(cause.message)
+      return
+    }
     if (api.isOwnerTokenError(cause)) {
       lockOwnerPage('Your Owner Page unlock expired or is no longer valid. Enter your Owner Sudo Password to unlock it again.')
       return
     }
     setError(cause instanceof Error ? cause.message : fallback)
+  }
+
+  function applyFooterSelectionResult(result: { text: string; selectionStart: number; selectionEnd: number }) {
+    if (result.text.length > MAX_BILL_FOOTER_LENGTH) {
+      setReceiptError(`Bill footer text must not exceed ${MAX_BILL_FOOTER_LENGTH} characters.`)
+      return
+    }
+    setReceiptError('')
+    setReceiptMessage('')
+    setFooterDraft(result.text)
+    requestAnimationFrame(() => {
+      const textarea = footerTextareaRef.current
+      if (!textarea) return
+      textarea.focus()
+      textarea.setSelectionRange(result.selectionStart, result.selectionEnd)
+    })
+  }
+
+  function handleToolbarWrap(marker: FooterInlineMarker) {
+    const textarea = footerTextareaRef.current
+    const start = textarea?.selectionStart ?? footerDraft.length
+    const end = textarea?.selectionEnd ?? footerDraft.length
+    applyFooterSelectionResult(applyInlineWrap(footerDraft, start, end, marker))
+  }
+
+  function handleToolbarList(mode: 'bullet' | 'number') {
+    const textarea = footerTextareaRef.current
+    const start = textarea?.selectionStart ?? footerDraft.length
+    const end = textarea?.selectionEnd ?? footerDraft.length
+    applyFooterSelectionResult(applyLinePrefix(footerDraft, start, end, mode))
+  }
+
+  function handleApplyTemplate(template: string) {
+    setReceiptError('')
+    setReceiptMessage('')
+    setFooterDraft(template)
+    requestAnimationFrame(() => {
+      const textarea = footerTextareaRef.current
+      if (!textarea) return
+      textarea.focus()
+      textarea.setSelectionRange(template.length, template.length)
+    })
+  }
+
+  function handleResetReceiptDraft() {
+    setFooterDraft('')
+    setFooterAlign('center')
+    setStickerNote('')
+    setStickerBold(false)
+    setStickerUppercase(false)
+    setReceiptError('')
+    setReceiptMessage('Default text loaded. Click Save Text Settings to apply.')
+  }
+
+  async function saveReceiptSettings(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!ownerToken || !canCustomizeFooter || isReadOnly) return
+
+    setSavingReceipt(true)
+    setReceiptError('')
+    setReceiptMessage('')
+    setError('')
+    setMessage('')
+    try {
+      const updated = await api.updateOwnerReceiptSettings(
+        {
+          bill_footer_text: footerDraft,
+          bill_footer_align: footerAlign,
+          barcode_label_note: stickerNote,
+          barcode_label_note_bold: stickerBold,
+          barcode_label_note_uppercase: stickerUppercase,
+        },
+        ownerToken,
+      )
+      onReceiptSettingsChange(updated)
+      setFooterDraft(updated.bill_footer_text)
+      setFooterAlign(updated.bill_footer_align)
+      setStickerNote(updated.barcode_label_note)
+      setStickerBold(updated.barcode_label_note_bold)
+      setStickerUppercase(updated.barcode_label_note_uppercase)
+      setReceiptMessage('Receipt & barcode sticker text saved.')
+    } catch (cause) {
+      if (cause instanceof api.ApiError && (cause.code === 'FEATURE_LOCKED' || cause.code === 'PLAN_EXPIRED' || cause.code === 'ACCOUNT_SUSPENDED')) {
+        setReceiptError(cause.message)
+      } else if (api.isOwnerTokenError(cause)) {
+        lockOwnerPage('Your Owner Page unlock expired or is no longer valid. Enter your Owner Sudo Password to unlock it again.')
+      } else {
+        setReceiptError(cause instanceof Error ? cause.message : 'Could not save receipt text settings.')
+      }
+    } finally {
+      setSavingReceipt(false)
+    }
   }
 
   async function unlock(event: FormEvent<HTMLFormElement>) {
@@ -234,6 +437,20 @@ export default function OwnerPage({ user, isReadOnly = false, onLogoChange }: Ow
   }
 
   const logoDataUrl = user.brand_logo_data_url || null
+  const defaultFooter = savedReceipt?.default_bill_footer_text || DEFAULT_BILL_FOOTER_TEXT
+  const effectivePreviewFooter = canCustomizeFooter
+    ? (footerDraft.trim() ? footerDraft : defaultFooter)
+    : defaultFooter
+  const effectivePreviewAlign: ReceiptAlign = canCustomizeFooter ? footerAlign : 'center'
+  const whatsAppPreviewRaw = formatFooterForWhatsApp(effectivePreviewFooter)
+  const smsPreviewText = formatFooterForSms(effectivePreviewFooter)
+  const smsCharCount = smsPreviewText.length
+  const smsSegments = smsCharCount === 0 ? 0 : Math.ceil(smsCharCount / 160)
+  const normalizedDraftSticker = stickerNote.replace(/\s+/g, ' ').trim()
+  const previewStickerNote = canCustomizeFooter
+    ? (stickerUppercase ? normalizedDraftSticker.toUpperCase() : normalizedDraftSticker)
+    : ''
+  const receiptControlsDisabled = !canCustomizeFooter || isReadOnly || savingReceipt
 
   return (
     <div className="page-content owner-page">
@@ -291,6 +508,351 @@ export default function OwnerPage({ user, isReadOnly = false, onLogoChange }: Ow
               disabled={savingLogo || !logoDataUrl || isReadOnly}
             >
               Reset to Default Logo
+            </button>
+          </div>
+        </form>
+      </section>
+
+      <section className="panel owner-settings-card owner-receipt-card" aria-labelledby="owner-receipt-title">
+        <div className="owner-receipt-header">
+          <div>
+            <p className="eyebrow">RECEIPTS &amp; LABELS</p>
+            <h2 id="owner-receipt-title">Receipt &amp; Barcode Sticker Text</h2>
+            <p className="heading-subtitle">
+              Customize the footer shown on WhatsApp, SMS, and PDF receipts, plus the bottom line on 50mm × 30mm barcode stickers.
+            </p>
+          </div>
+          {!canCustomizeFooter && (
+            <button
+              type="button"
+              className="owner-receipt-lock-badge"
+              onClick={() => onOpenUpgrade({
+                title: 'Custom Bill Footer & Barcode Sticker Note',
+                description: 'Personalize WhatsApp, SMS, and PDF bill footers and add a bottom note on barcode stickers with the Medium Scale plan.',
+                requiredPlan: 'medium',
+              })}
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <rect x="4" y="11" width="16" height="10" rx="2" />
+                <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+              </svg>
+              Medium Plan
+            </button>
+          )}
+        </div>
+
+        <form className="owner-receipt-form" onSubmit={saveReceiptSettings}>
+          <div className="owner-receipt-grid">
+            <div className="owner-receipt-panel">
+              <div className="owner-receipt-label-row">
+                <label htmlFor="owner-bill-footer-input" className="owner-receipt-label">
+                  Bill Footer Message
+                </label>
+                <span className={`owner-receipt-counter ${footerDraft.length >= MAX_BILL_FOOTER_LENGTH ? 'is-limit' : ''}`}>
+                  {canCustomizeFooter ? `${footerDraft.length} / ${MAX_BILL_FOOTER_LENGTH}` : 'Default only'}
+                </span>
+              </div>
+
+              <div className="owner-receipt-templates" aria-label="Quick footer templates">
+                <span className="owner-receipt-sublabel">Starter templates:</span>
+                <button
+                  type="button"
+                  className="owner-receipt-pill"
+                  disabled={receiptControlsDisabled}
+                  onClick={() => handleApplyTemplate(DEFAULT_BILL_FOOTER_TEXT)}
+                >
+                  Default Thank You
+                </button>
+                <button
+                  type="button"
+                  className="owner-receipt-pill"
+                  disabled={receiptControlsDisabled}
+                  onClick={() => handleApplyTemplate(EXCHANGE_POLICY_FOOTER_TEMPLATE)}
+                >
+                  10-Day Exchange Policy
+                </button>
+              </div>
+
+              <div className="owner-receipt-toolbar" role="toolbar" aria-label="Bill footer formatting">
+                <div className="owner-receipt-toolbar-group">
+                  <button
+                    type="button"
+                    className="owner-receipt-tool-btn"
+                    title="Bold (*text*)"
+                    aria-label="Bold"
+                    disabled={receiptControlsDisabled}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => handleToolbarWrap('*')}
+                  >
+                    <strong>B</strong>
+                  </button>
+                  <button
+                    type="button"
+                    className="owner-receipt-tool-btn"
+                    title="Italic (_text_)"
+                    aria-label="Italic"
+                    disabled={receiptControlsDisabled}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => handleToolbarWrap('_')}
+                  >
+                    <em>I</em>
+                  </button>
+                  <button
+                    type="button"
+                    className="owner-receipt-tool-btn"
+                    title="Strikethrough (~text~)"
+                    aria-label="Strikethrough"
+                    disabled={receiptControlsDisabled}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => handleToolbarWrap('~')}
+                  >
+                    <span style={{ textDecoration: 'line-through' }}>S</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="owner-receipt-tool-btn owner-receipt-tool-btn-wide"
+                    title="Bullet list (- )"
+                    aria-label="Bullet list"
+                    disabled={receiptControlsDisabled}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => handleToolbarList('bullet')}
+                  >
+                    • List
+                  </button>
+                  <button
+                    type="button"
+                    className="owner-receipt-tool-btn owner-receipt-tool-btn-wide"
+                    title="Numbered list (1. )"
+                    aria-label="Numbered list"
+                    disabled={receiptControlsDisabled}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => handleToolbarList('number')}
+                  >
+                    1. List
+                  </button>
+                </div>
+
+                <div className="owner-receipt-toolbar-group" role="group" aria-label="PDF footer alignment">
+                  <button
+                    type="button"
+                    className={`owner-receipt-tool-btn owner-receipt-tool-btn-wide ${effectivePreviewAlign === 'left' ? 'is-active' : ''}`}
+                    aria-pressed={effectivePreviewAlign === 'left'}
+                    disabled={receiptControlsDisabled}
+                    onClick={() => {
+                      setReceiptError('')
+                      setReceiptMessage('')
+                      setFooterAlign('left')
+                    }}
+                  >
+                    Left
+                  </button>
+                  <button
+                    type="button"
+                    className={`owner-receipt-tool-btn owner-receipt-tool-btn-wide ${effectivePreviewAlign === 'center' ? 'is-active' : ''}`}
+                    aria-pressed={effectivePreviewAlign === 'center'}
+                    disabled={receiptControlsDisabled}
+                    onClick={() => {
+                      setReceiptError('')
+                      setReceiptMessage('')
+                      setFooterAlign('center')
+                    }}
+                  >
+                    Center
+                  </button>
+                </div>
+              </div>
+
+              <textarea
+                id="owner-bill-footer-input"
+                ref={footerTextareaRef}
+                className="owner-receipt-textarea"
+                rows={4}
+                maxLength={MAX_BILL_FOOTER_LENGTH}
+                disabled={receiptControlsDisabled}
+                placeholder={defaultFooter}
+                value={canCustomizeFooter ? footerDraft : defaultFooter}
+                onChange={(event) => {
+                  setReceiptError('')
+                  setReceiptMessage('')
+                  setFooterDraft(event.target.value)
+                }}
+              />
+              <p className="owner-receipt-hint">
+                WhatsApp syntax: <code>*bold*</code>, <code>_italic_</code>, <code>~strike~</code>, <code>- </code> bullets, <code>1. </code> numbered lists.
+                {!canCustomizeFooter && ' Upgrade to Medium Scale to customize.'}
+              </p>
+
+              <div className="owner-receipt-preview-box">
+                <div className="owner-receipt-preview-tabs" role="tablist" aria-label="Bill footer preview channels">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={previewTab === 'whatsapp'}
+                    className={`owner-receipt-tab ${previewTab === 'whatsapp' ? 'is-active' : ''}`}
+                    onClick={() => setPreviewTab('whatsapp')}
+                  >
+                    WhatsApp
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={previewTab === 'sms'}
+                    className={`owner-receipt-tab ${previewTab === 'sms' ? 'is-active' : ''}`}
+                    onClick={() => setPreviewTab('sms')}
+                  >
+                    SMS
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={previewTab === 'pdf'}
+                    className={`owner-receipt-tab ${previewTab === 'pdf' ? 'is-active' : ''}`}
+                    onClick={() => setPreviewTab('pdf')}
+                  >
+                    PDF Bill
+                  </button>
+                </div>
+
+                {previewTab === 'whatsapp' && (
+                  <div className="owner-receipt-preview-panel owner-receipt-preview-wa" role="tabpanel">
+                    <div className="owner-receipt-wa-bubble">
+                      {renderParsedFooterLines(whatsAppPreviewRaw)}
+                    </div>
+                  </div>
+                )}
+
+                {previewTab === 'sms' && (
+                  <div className="owner-receipt-preview-panel owner-receipt-preview-sms" role="tabpanel">
+                    <pre className="owner-receipt-sms-text">{smsPreviewText}</pre>
+                    <div className="owner-receipt-sms-meta">
+                      <span>Plain GSM-friendly text (markers stripped)</span>
+                      <span>
+                        {smsCharCount} chars{smsSegments > 0 ? ` · ${smsSegments} SMS` : ''}
+                      </span>
+                    </div>
+                  </div>
+                )}
+
+                {previewTab === 'pdf' && (
+                  <div className="owner-receipt-preview-panel owner-receipt-preview-pdf" role="tabpanel">
+                    <div
+                      className="owner-receipt-pdf-paper"
+                      style={{ textAlign: effectivePreviewAlign }}
+                    >
+                      {renderParsedFooterLines(effectivePreviewFooter)}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="owner-receipt-panel owner-receipt-sticker-panel">
+              <div className="owner-receipt-label-row">
+                <label htmlFor="owner-sticker-note-input" className="owner-receipt-label">
+                  Bottom Barcode Sticker Note
+                </label>
+                <span className={`owner-receipt-counter ${stickerNote.length >= MAX_BARCODE_LABEL_NOTE_LENGTH ? 'is-limit' : ''}`}>
+                  {canCustomizeFooter ? `${stickerNote.length} / ${MAX_BARCODE_LABEL_NOTE_LENGTH}` : 'Locked'}
+                </span>
+              </div>
+
+              <input
+                id="owner-sticker-note-input"
+                type="text"
+                className="owner-receipt-input"
+                maxLength={MAX_BARCODE_LABEL_NOTE_LENGTH}
+                disabled={receiptControlsDisabled}
+                placeholder="Exchange within 10 days"
+                value={canCustomizeFooter ? stickerNote : ''}
+                onChange={(event) => {
+                  setReceiptError('')
+                  setReceiptMessage('')
+                  setStickerNote(event.target.value.replace(/[\r\n\t]+/g, ' '))
+                }}
+              />
+
+              <div className="owner-receipt-sticker-toggles" role="group" aria-label="Barcode sticker note style">
+                <button
+                  type="button"
+                  className={`owner-receipt-tool-btn owner-receipt-tool-btn-wide ${canCustomizeFooter && stickerBold ? 'is-active' : ''}`}
+                  aria-pressed={canCustomizeFooter && stickerBold}
+                  disabled={receiptControlsDisabled}
+                  onClick={() => {
+                    setReceiptError('')
+                    setReceiptMessage('')
+                    setStickerBold((prev) => !prev)
+                  }}
+                >
+                  <strong>Bold</strong>
+                </button>
+                <button
+                  type="button"
+                  className={`owner-receipt-tool-btn owner-receipt-tool-btn-wide ${canCustomizeFooter && stickerUppercase ? 'is-active' : ''}`}
+                  aria-pressed={canCustomizeFooter && stickerUppercase}
+                  disabled={receiptControlsDisabled}
+                  onClick={() => {
+                    setReceiptError('')
+                    setReceiptMessage('')
+                    setStickerUppercase((prev) => !prev)
+                  }}
+                >
+                  UPPERCASE
+                </button>
+              </div>
+
+              <div className="owner-receipt-sticker-stage">
+                <span className="owner-receipt-sublabel">Live 50mm × 30mm sticker preview</span>
+                <div className="owner-receipt-sticker" aria-label="50mm by 30mm barcode sticker preview">
+                  <div className="owner-receipt-sticker-shop">{user.shop_name}</div>
+                  <div className="owner-receipt-sticker-item">Cotton Denim Jeans</div>
+                  <svg
+                    className="owner-receipt-sticker-barcode"
+                    viewBox={`0 0 ${SAMPLE_BARCODE_TOTAL_WIDTH} 36`}
+                    preserveAspectRatio="none"
+                    shapeRendering="crispEdges"
+                    aria-hidden="true"
+                  >
+                    {SAMPLE_BARCODE_BARS.map((bar, idx) => (
+                      <rect key={idx} x={bar.x} y={0} width={bar.width} height={36} fill="#000000" />
+                    ))}
+                  </svg>
+                  <div className="owner-receipt-sticker-code">DE001</div>
+                  <div className="owner-receipt-sticker-price">LKR 3,500.00</div>
+                  <div
+                    className="owner-receipt-sticker-note"
+                    style={{
+                      fontWeight: canCustomizeFooter && stickerBold ? 800 : 500,
+                      textTransform: canCustomizeFooter && stickerUppercase ? 'uppercase' : 'none',
+                    }}
+                  >
+                    {previewStickerNote || '\u00A0'}
+                  </div>
+                </div>
+              </div>
+              <p className="owner-receipt-hint">
+                Printed in pure black on white underneath the item price. Leave blank to hide.
+              </p>
+            </div>
+          </div>
+
+          {receiptError && <p className="form-error owner-receipt-feedback" role="alert">{receiptError}</p>}
+          {receiptMessage && <p className="status-message owner-receipt-feedback" role="status">{receiptMessage}</p>}
+
+          <div className="owner-receipt-actions">
+            <button
+              type="submit"
+              className="owner-receipt-save-btn"
+              disabled={receiptControlsDisabled}
+            >
+              {savingReceipt ? 'Saving...' : 'Save Text Settings'}
+            </button>
+            <button
+              type="button"
+              className="owner-receipt-reset-btn"
+              disabled={receiptControlsDisabled}
+              onClick={handleResetReceiptDraft}
+            >
+              Reset to Default
             </button>
           </div>
         </form>

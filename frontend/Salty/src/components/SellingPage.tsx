@@ -3,6 +3,7 @@ import BillReceipt from './BillReceipt'
 import type {
   Bill,
   PaymentMethod,
+  ReceiptSettings,
   ReturnLookupResponse,
   ShopCategory,
   ShopSubscription,
@@ -21,6 +22,7 @@ interface SellingPageProps {
   ownerName: string
   shopPhoneNumber: string
   cardCommissionRate: number
+  receiptSettings?: ReceiptSettings | null
   categories: ShopCategory[]
   stock: StockItem[]
   workers: Worker[]
@@ -155,6 +157,7 @@ export default function SellingPage({
   ownerName,
   shopPhoneNumber,
   cardCommissionRate,
+  receiptSettings,
   categories,
   stock,
   workers,
@@ -875,10 +878,21 @@ export default function SellingPage({
     }
   }
 
+  const effectiveBillFooterText = receiptSettings?.effective_bill_footer_text ?? null
+  const effectiveBillFooterAlign = receiptSettings?.bill_footer_align ?? 'center'
+
   async function handleDownloadBillPdf(bill: Bill) {
     try {
       const { downloadBillReceiptPdf } = await import('../utils/pdfExport')
-      downloadBillReceiptPdf({ shopName, brandLogoDataUrl, ownerName, shopPhoneNumber, bill })
+      downloadBillReceiptPdf({
+        shopName,
+        brandLogoDataUrl,
+        ownerName,
+        shopPhoneNumber,
+        bill,
+        billFooterText: effectiveBillFooterText,
+        billFooterAlign: effectiveBillFooterAlign,
+      })
       setReportError('')
     } catch (error) {
       setReportError(error instanceof Error ? error.message : 'Could not generate the bill PDF.')
@@ -1392,7 +1406,7 @@ export default function SellingPage({
                         type="button"
                         className="button button-history-receipt button-history-whatsapp"
                         aria-label={`Send ${bill.billNumber} via WhatsApp`}
-                        onClick={() => openWhatsAppBill(bill, shopName, bill.customerPhone ?? '')}
+                        onClick={() => openWhatsAppBill(bill, shopName, bill.customerPhone ?? '', effectiveBillFooterText)}
                       >
                         WhatsApp
                       </button>
@@ -1400,7 +1414,7 @@ export default function SellingPage({
                         type="button"
                         className="button button-history-receipt button-history-sms"
                         aria-label={`Send ${bill.billNumber} via SMS`}
-                        onClick={() => openSmsBill(bill, shopName, bill.customerPhone ?? '')}
+                        onClick={() => openSmsBill(bill, shopName, bill.customerPhone ?? '', effectiveBillFooterText)}
                       >
                         SMS
                       </button>
@@ -1889,6 +1903,8 @@ export default function SellingPage({
             brandLogoDataUrl={brandLogoDataUrl}
             ownerName={ownerName}
             shopPhoneNumber={shopPhoneNumber}
+            billFooterText={effectiveBillFooterText}
+            billFooterAlign={effectiveBillFooterAlign}
             title="Bill receipt"
             description={
               receiptPriorYear !== null
@@ -2104,14 +2120,14 @@ export default function SellingPage({
                 <button
                   type="button"
                   className="button completed-action-sms"
-                  onClick={() => openSmsBill(completedBill, shopName, completedCustomerPhone)}
+                  onClick={() => openSmsBill(completedBill, shopName, completedCustomerPhone, effectiveBillFooterText)}
                 >
                   Send via SMS
                 </button>
                 <button
                   type="button"
                   className="button completed-action-whatsapp"
-                  onClick={() => openWhatsAppBill(completedBill, shopName, completedCustomerPhone)}
+                  onClick={() => openWhatsAppBill(completedBill, shopName, completedCustomerPhone, effectiveBillFooterText)}
                 >
                   Send via WhatsApp
                 </button>

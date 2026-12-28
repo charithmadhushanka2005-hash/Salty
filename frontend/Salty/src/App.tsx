@@ -15,6 +15,7 @@ import type {
   Bill,
   HostOverview,
   HostShopSummary,
+  ReceiptSettings,
   ShopCategory,
   StockItem,
   Worker,
@@ -90,6 +91,15 @@ function App() {
     setCurrentUser((user) => {
       if (!user) return user
       const updatedUser = { ...user, brand_logo_data_url: brandLogoDataUrl }
+      api.updateStoredAuthUser(updatedUser)
+      return updatedUser
+    })
+  }, [])
+
+  const handleReceiptSettingsChanged = useCallback((receiptSettings: ReceiptSettings) => {
+    setCurrentUser((user) => {
+      if (!user) return user
+      const updatedUser = { ...user, receipt_settings: receiptSettings }
       api.updateStoredAuthUser(updatedUser)
       return updatedUser
     })
@@ -628,6 +638,8 @@ function App() {
                     user={currentUser}
                     isReadOnly={isExpired}
                     onLogoChange={handleLogoChanged}
+                    onReceiptSettingsChange={handleReceiptSettingsChanged}
+                    onOpenUpgrade={openUpgradeModal}
                   />
                 )}
                 {page === 'Selling Page' && (
@@ -638,6 +650,7 @@ function App() {
                     ownerName={currentUser.owner_name}
                     shopPhoneNumber={currentUser.phone_number}
                     cardCommissionRate={currentUser.card_commission_rate ?? 3}
+                    receiptSettings={currentUser.receipt_settings ?? null}
                     categories={categories}
                     stock={stock}
                     workers={workers}
@@ -672,6 +685,7 @@ function App() {
                     ownerName={currentUser.owner_name}
                     shopPhoneNumber={currentUser.phone_number}
                     cardCommissionRate={currentUser.card_commission_rate ?? 3}
+                    receiptSettings={currentUser.receipt_settings ?? null}
                     categories={categories}
                     onSaveCommissionRate={async (rate) => {
                       const sessionToken = api.getStoredAuthToken()

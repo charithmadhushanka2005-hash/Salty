@@ -11,6 +11,8 @@ import type {
   HostSubscriptionUpdate,
   OwnerVerifySudoResponse,
   PaymentMethod,
+  ReceiptSettings,
+  ReceiptSettingsUpdatePayload,
   ReturnLookupResponse,
   ShopCategory,
   StockItem,
@@ -944,6 +946,17 @@ export async function resetBrandLogo(
   return apiFetch<{ brand_logo_data_url: string | null }>('/owner/logo', {
     method: 'DELETE',
     headers: { 'X-Owner-Token': ownerToken },
+  })
+}
+
+export async function updateOwnerReceiptSettings(
+  payload: ReceiptSettingsUpdatePayload,
+  ownerToken: string,
+): Promise<ReceiptSettings> {
+  return apiFetch<ReceiptSettings>('/owner/receipt-settings', {
+    method: 'PUT',
+    headers: { 'X-Owner-Token': ownerToken },
+    body: JSON.stringify(payload),
   })
 }
 

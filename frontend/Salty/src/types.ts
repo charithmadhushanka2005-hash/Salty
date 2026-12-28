@@ -125,6 +125,7 @@ export type SubscriptionFeatureKey =
   | 'bank_commission'
   | 'pdf_full_suite'
   | 'backup_restore'
+  | 'custom_bill_footer'
 
 export interface SubscriptionLimits {
   max_workers: number | null
@@ -139,6 +140,28 @@ export interface SubscriptionFeatures {
   bank_commission: boolean
   pdf_full_suite: boolean
   backup_restore: boolean
+  custom_bill_footer: boolean
+}
+
+export type ReceiptAlign = 'left' | 'center'
+
+export interface ReceiptSettings {
+  bill_footer_text: string
+  effective_bill_footer_text: string
+  bill_footer_align: ReceiptAlign
+  barcode_label_note: string
+  effective_barcode_label_note: string
+  barcode_label_note_bold: boolean
+  barcode_label_note_uppercase: boolean
+  default_bill_footer_text: string
+}
+
+export interface ReceiptSettingsUpdatePayload {
+  bill_footer_text: string
+  bill_footer_align: ReceiptAlign
+  barcode_label_note: string
+  barcode_label_note_bold: boolean
+  barcode_label_note_uppercase: boolean
 }
 
 export interface SubscriptionUsage {
@@ -169,6 +192,7 @@ export interface AuthUser {
   card_commission_rate: number
   brand_logo_data_url?: string | null
   subscription?: ShopSubscription | null
+  receipt_settings?: ReceiptSettings | null
 }
 
 export interface OwnerVerifySudoResponse {

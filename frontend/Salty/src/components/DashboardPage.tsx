@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent 
 import * as api from '../api'
 import BillReceipt from './BillReceipt'
 import YearlyReportBanner from './YearlyReportBanner'
-import type { Bill, ShopCategory, ShopSubscription, StockItem, Worker } from '../types'
+import type { Bill, ReceiptSettings, ShopCategory, ShopSubscription, StockItem, Worker } from '../types'
 import { hasFeature } from '../utils/planAccess'
 import type { UpgradePromptContext } from './UpgradeModal'
 import {
@@ -26,6 +26,7 @@ interface DashboardPageProps {
   ownerName: string
   shopPhoneNumber: string
   cardCommissionRate: number
+  receiptSettings?: ReceiptSettings | null
   onSaveCommissionRate: (rate: number) => Promise<void>
   stock: StockItem[]
   bills: Bill[]
@@ -322,6 +323,7 @@ export default function DashboardPage({
   ownerName,
   shopPhoneNumber,
   cardCommissionRate,
+  receiptSettings,
   onSaveCommissionRate,
   stock,
   bills,
@@ -1466,6 +1468,8 @@ export default function DashboardPage({
           brandLogoDataUrl={brandLogoDataUrl}
           ownerName={ownerName}
           shopPhoneNumber={shopPhoneNumber}
+          billFooterText={receiptSettings?.effective_bill_footer_text ?? null}
+          billFooterAlign={receiptSettings?.bill_footer_align ?? 'center'}
           title="Bill receipt"
           description="Review this completed customer bill."
           onClose={() => setSelectedBill(null)}

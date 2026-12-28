@@ -1,6 +1,7 @@
 import { jsPDF } from 'jspdf'
 import autoTable from 'jspdf-autotable'
-import type { Bill, ShopCategory, StockItem, YearlyReportPayload } from '../types'
+import type { Bill, ReceiptAlign, ShopCategory, StockItem, YearlyReportPayload } from '../types'
+import { parseFooterLines, type FooterFontStyle } from './billFooterFormat'
 import { compareItemCodes } from './itemCode'
 
 export interface PdfColumn {
@@ -33,6 +34,8 @@ export interface BrandedPdfOptions {
   sections: PdfSection[]
   categories?: ShopCategory[]
   closingText?: string
+  richClosingText?: string | null
+  richClosingAlign?: ReceiptAlign
   orientation?: 'portrait' | 'landscape'
 }
 
@@ -42,6 +45,8 @@ export interface ReceiptPdfOptions {
   ownerName: string
   shopPhoneNumber: string
   bill: Bill
+  billFooterText?: string | null
+  billFooterAlign?: ReceiptAlign
 }
 
 export interface StockInventoryPdfOptions {
@@ -283,6 +288,136 @@ export function safePdfFilename(value: string): string {
   return safe || 'Salty-POS-Report'
 }
 
+interface StyledWordSegment {
+  text: string
+  style: FooterFontStyle
+  strike: boolean
+  width: number
+}
+
+function drawRichBillFooter(
+  doc: jsPDF,
+  text: string,
+  align: ReceiptAlign,
+  startY: number,
+  margin: number,
+  pageWidth: number,
+  pageHeight: number,
+): void {
+  const maxWidth = pageWidth - margin * 2
+  const fontSize = 9
+  const lineHeight = 4.5
+  const bottomLimit = pageHeight - 17
+  const parsedLines = parseFooterLines(text)
+
+  doc.setFontSize(fontSize)
+  doc.setTextColor(71, 85, 105)
+  doc.setDrawColor(71, 85, 105)
+  doc.setLineWidth(0.22)
+
+  let cursorY = startY
+
+  const flushLine = (segments: StyledWordSegment[]) => {
+    if (cursorY > bottomLimit) {
+      doc.addPage()
+      cursorY = margin + 4
+      doc.setFontSize(fontSize)
+      doc.setTextColor(71, 85, 105)
+      doc.setDrawColor(71, 85, 105)
+      doc.setLineWidth(0.22)
+    }
+    // Trim trailing spaces on the visual line for crisp center alignment.
+    let endIdx = segments.length - 1
+    while (endIdx >= 0 && segments[endIdx].text.trim().length === 0) {
+      endIdx -= 1
+    }
+    const visible = segments.slice(0, endIdx + 1)
+    if (visible.length === 0) {
+      cursorY += lineHeight * 0.7
+      return
+    }
+    const totalWidth = visible.reduce((sum, seg) => sum + seg.width, 0)
+    let x = align === 'left' ? margin : Math.max(margin, (pageWidth - totalWidth) / 2)
+    for (const seg of visible) {
+      doc.setFont('helvetica', seg.style)
+      doc.text(seg.text, x, cursorY)
+      if (seg.strike && seg.width > 0) {
+        doc.line(x, cursorY - 0.95, x + seg.width, cursorY - 0.95)
+      }
+      x += seg.width
+    }
+    cursorY += lineHeight
+  }
+
+  for (const parsedLine of parsedLines) {
+    if (parsedLine.spans.length === 0) {
+      flushLine([])
+      continue
+    }
+
+    // Break spans into word/whitespace tokens so long lines wrap cleanly within page margins.
+    const tokens: StyledWordSegment[] = []
+    for (const span of parsedLine.spans) {
+      doc.setFont('helvetica', span.style)
+      const parts = span.text.match(/\S+|\s+/g) ?? []
+      for (const part of parts) {
+        tokens.push({
+          text: part,
+          style: span.style,
+          strike: span.strike,
+          width: doc.getTextWidth(part),
+        })
+      }
+    }
+
+    let currentLine: StyledWordSegment[] = []
+    let currentWidth = 0
+
+    for (const token of tokens) {
+      const isSpace = token.text.trim().length === 0
+      if (currentLine.length === 0 && isSpace) {
+        continue
+      }
+
+      if (currentLine.length > 0 && currentWidth + token.width > maxWidth && !isSpace) {
+        flushLine(currentLine)
+        currentLine = []
+        currentWidth = 0
+      }
+
+      if (token.width > maxWidth && !isSpace) {
+        // Hard-wrap single very long unbroken word across lines.
+        doc.setFont('helvetica', token.style)
+        let chunk = ''
+        let chunkWidth = 0
+        for (const ch of token.text) {
+          const chWidth = doc.getTextWidth(ch)
+          if (chunk && chunkWidth + chWidth > maxWidth) {
+            flushLine([{ text: chunk, style: token.style, strike: token.strike, width: chunkWidth }])
+            chunk = ch
+            chunkWidth = chWidth
+          } else {
+            chunk += ch
+            chunkWidth += chWidth
+          }
+        }
+        if (chunk) {
+          currentLine.push({ text: chunk, style: token.style, strike: token.strike, width: chunkWidth })
+          currentWidth += chunkWidth
+        }
+        continue
+      }
+
+      currentLine.push(token)
+      currentWidth += token.width
+    }
+
+    flushLine(currentLine)
+  }
+
+  doc.setFont('helvetica', 'normal')
+}
+
 export function generateBrandedPdf(options: BrandedPdfOptions): void {
   const doc = new jsPDF({ orientation: options.orientation ?? 'portrait', unit: 'mm', format: 'a4' })
   const pageWidth = doc.internal.pageSize.getWidth()
@@ -392,7 +527,17 @@ export function generateBrandedPdf(options: BrandedPdfOptions): void {
     }
   }
 
-  if (options.closingText) {
+  if (options.richClosingText !== undefined && options.richClosingText !== null) {
+    drawRichBillFooter(
+      doc,
+      options.richClosingText,
+      options.richClosingAlign === 'left' ? 'left' : 'center',
+      cursorY,
+      margin,
+      pageWidth,
+      pageHeight,
+    )
+  } else if (options.closingText) {
     if (cursorY > pageHeight - 22) {
       doc.addPage()
       cursorY = margin
@@ -623,6 +768,8 @@ export function downloadBillReceiptPdf({
   ownerName,
   shopPhoneNumber,
   bill,
+  billFooterText,
+  billFooterAlign = 'center',
 }: ReceiptPdfOptions): void {
   const servedBy = [...new Set(
     bill.items.map((item) => item.workerName.trim()).filter(Boolean),
@@ -698,7 +845,8 @@ export function downloadBillReceiptPdf({
           afterTable: afterTableLines,
         },
       ],
-      closingText: 'Thank you for shopping with us!',
+      richClosingText: billFooterText ?? 'Thank you for shopping with us!',
+      richClosingAlign: billFooterAlign,
     })
     return
   }
@@ -740,7 +888,8 @@ export function downloadBillReceiptPdf({
         afterTable: `Grand Total: ${formatPdfMoney(bill.grandTotal)}`,
       },
     ],
-    closingText: 'Thank you for shopping with us!',
+    richClosingText: billFooterText ?? 'Thank you for shopping with us!',
+    richClosingAlign: billFooterAlign,
   })
 }
 

@@ -1,4 +1,5 @@
 import type { Bill } from '../types'
+import { formatFooterForSms, formatFooterForWhatsApp } from './billFooterFormat'
 
 function formatLkr(value: number): string {
   return new Intl.NumberFormat('en-LK', {
@@ -27,14 +28,30 @@ export function formatSmsPhone(rawPhone: string): string {
   return rawPhone.replace(/[\s-]/g, '')
 }
 
-export function formatReadableReceiptText(bill: Bill, shopName: string): string {
+export interface ReceiptMessageOptions {
+  footerText?: string | null
+  channel?: 'whatsapp' | 'sms'
+}
+
+export function formatReadableReceiptText(
+  bill: Bill,
+  shopName: string,
+  options: ReceiptMessageOptions = {},
+): string {
+  const channel = options.channel ?? 'whatsapp'
+  const formattedFooter = channel === 'sms'
+    ? formatFooterForSms(options.footerText)
+    : formatFooterForWhatsApp(options.footerText)
   const workerNames = [...new Set(
     bill.items
       .map((item) => item.workerName.trim())
       .filter((name) => name && name.toLowerCase() !== 'unassigned'),
   )]
+  const shopHeader = channel === 'sms'
+    ? shopName.trim().toUpperCase()
+    : `*${shopName.trim().toUpperCase()}*`
   const lines = [
-    `*${shopName.trim().toUpperCase()}*`,
+    shopHeader,
     bill.is_exchange ? 'EXCHANGE RECEIPT' : `Bill No: ${bill.billNumber}`,
     ...(bill.is_exchange ? [`Bill No: ${bill.billNumber}`] : []),
     ...(bill.is_exchange && bill.original_bill_number
@@ -73,14 +90,16 @@ export function formatReadableReceiptText(bill: Bill, shopName: string): string 
     if (unusedCredit > 0) {
       lines.push(`No Cash Refund — Unused Credit: LKR ${formatLkr(unusedCredit)}`)
     }
+    const extraPaidLine = `EXTRA PAID: LKR ${formatLkr(bill.grandTotal)}`
     lines.push(
-      `*EXTRA PAID: LKR ${formatLkr(bill.grandTotal)}*`,
+      channel === 'sms' ? extraPaidLine : `*${extraPaidLine}*`,
       '',
-      'Thank you for shopping with us!',
+      formattedFooter,
     )
     return lines.join('\n')
   }
 
+  const totalLine = `TOTAL: LKR ${formatLkr(bill.grandTotal)}`
   lines.push(
     '------------------------',
     ...bill.items.map(
@@ -88,9 +107,9 @@ export function formatReadableReceiptText(bill: Bill, shopName: string): string 
         `${index + 1}. ${item.name} x ${item.quantity} = LKR ${formatLkr(item.rowTotal)}`,
     ),
     '------------------------',
-    `*TOTAL: LKR ${formatLkr(bill.grandTotal)}*`,
+    channel === 'sms' ? totalLine : `*${totalLine}*`,
     '',
-    'Thank you for shopping with us!',
+    formattedFooter,
   )
 
   return lines.join('\n')
@@ -100,8 +119,11 @@ export function openWhatsAppBill(
   bill: Bill,
   shopName: string,
   customerPhone?: string,
+  footerText?: string | null,
 ): void {
-  const message = encodeURIComponent(formatReadableReceiptText(bill, shopName))
+  const message = encodeURIComponent(
+    formatReadableReceiptText(bill, shopName, { footerText, channel: 'whatsapp' }),
+  )
   const phone = customerPhone?.trim() ? formatWhatsAppPhone(customerPhone) : ''
   const url = phone
     ? `https://wa.me/${phone}?text=${message}`
@@ -113,8 +135,11 @@ export function openSmsBill(
   bill: Bill,
   shopName: string,
   customerPhone?: string,
+  footerText?: string | null,
 ): void {
-  const message = encodeURIComponent(formatReadableReceiptText(bill, shopName))
+  const message = encodeURIComponent(
+    formatReadableReceiptText(bill, shopName, { footerText, channel: 'sms' }),
+  )
   const phone = customerPhone?.trim() ? formatSmsPhone(customerPhone) : ''
   window.open(`sms:${phone}?body=${message}`, '_blank', 'noopener,noreferrer')
 }
