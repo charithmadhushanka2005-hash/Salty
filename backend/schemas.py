@@ -222,6 +222,43 @@ class ShopLoginRequest(BaseModel):
     password: str = Field(min_length=1, max_length=128)
 
 
+class SubscriptionLimitsResponse(BaseModel):
+    max_workers: Optional[int] = None
+    max_items_per_category: Optional[int] = None
+    max_workers_override: Optional[int] = None
+    max_items_per_category_override: Optional[int] = None
+
+
+class SubscriptionFeaturesResponse(BaseModel):
+    returns_exchange: bool
+    dashboard_extended_periods: bool
+    bank_commission: bool
+    pdf_full_suite: bool
+    backup_restore: bool
+
+
+class SubscriptionUsageResponse(BaseModel):
+    workers_count: int
+    total_stock_items: int
+    category_counts: dict[str, int] = Field(default_factory=dict)
+
+
+class ShopSubscriptionResponse(BaseModel):
+    plan: Literal["mini", "medium", "large"]
+    is_trial: bool
+    access_status: Literal["active", "suspended"]
+    effective_status: Literal["active", "trial", "expired", "suspended"]
+    plan_expires_at: Optional[datetime] = None
+    days_remaining: Optional[int] = None
+    limits: SubscriptionLimitsResponse
+    features: SubscriptionFeaturesResponse
+    usage: SubscriptionUsageResponse
+
+
+class HostShopSubscriptionResponse(ShopSubscriptionResponse):
+    admin_note: Optional[str] = None
+
+
 class ShopUserResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -232,6 +269,7 @@ class ShopUserResponse(BaseModel):
     role: str
     card_commission_rate: float
     brand_logo_data_url: Optional[str] = None
+    subscription: Optional[ShopSubscriptionResponse] = None
 
 
 class OwnerVerifySudoRequest(BaseModel):
@@ -279,6 +317,18 @@ class HostShopSummary(BaseModel):
     stock_count: int
     worker_count: int
     bill_count: int
+    subscription: HostShopSubscriptionResponse
+
+
+class HostSubscriptionUpdate(BaseModel):
+    plan: Optional[Literal["mini", "medium", "large"]] = None
+    is_trial: Optional[bool] = None
+    plan_expires_at: Optional[datetime] = None
+    extend_days: Optional[int] = Field(default=None, gt=0)
+    clear_expiry: Optional[bool] = None
+    max_workers_override: Optional[int] = Field(default=None, ge=0)
+    max_items_per_category_override: Optional[int] = Field(default=None, ge=0)
+    admin_note: Optional[str] = None
 
 
 class HostOverviewResponse(BaseModel):

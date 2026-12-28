@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from database import get_db
 from models import ShopAccount
+from plan_config import assert_not_suspended, assert_write_allowed
 
 
 APP_ENV = os.getenv("APP_ENV", "development").strip().lower()
@@ -159,6 +160,32 @@ def require_owner_unlock(
     x_owner_token: Optional[str] = Header(default=None, alias="X-Owner-Token"),
 ) -> ShopAccount:
     """Ensure an owner shop account also presents a valid X-Owner-Token unlock header."""
+    verify_owner_unlock_token(x_owner_token, current_shop.id)
+    return current_shop
+
+
+def require_read_access(
+    current_shop: ShopAccount = Depends(get_current_shop),
+) -> ShopAccount:
+    """Allow active/trial/expired shops (and host); block suspended shops."""
+    assert_not_suspended(current_shop)
+    return current_shop
+
+
+def require_write_access(
+    current_shop: ShopAccount = Depends(get_current_shop),
+) -> ShopAccount:
+    """Allow active/trial shops (and host); block suspended and expired shops."""
+    assert_write_allowed(current_shop)
+    return current_shop
+
+
+def require_owner_unlock_write(
+    current_shop: ShopAccount = Depends(require_owner),
+    x_owner_token: Optional[str] = Header(default=None, alias="X-Owner-Token"),
+) -> ShopAccount:
+    """Require active/trial owner write access AND a valid X-Owner-Token header."""
+    assert_write_allowed(current_shop)
     verify_owner_unlock_token(x_owner_token, current_shop.id)
     return current_shop
 

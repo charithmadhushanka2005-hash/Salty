@@ -45,6 +45,13 @@ class ShopAccount(Base):
     next_bill_seq = Column(BigInteger, nullable=False, default=10001)
     last_archived_year = Column(Integer, nullable=False, default=0)
     last_rollover_check_date = Column(String(10), nullable=True)
+    plan = Column(String(20), nullable=False, default="large")
+    is_trial = Column(Boolean, nullable=False, default=False)
+    access_status = Column(String(20), nullable=False, default="active")
+    plan_expires_at = Column(DateTime(timezone=True), nullable=True)
+    max_workers_override = Column(Integer, nullable=True)
+    max_items_per_category_override = Column(Integer, nullable=True)
+    admin_note = Column(Text, nullable=True)
     created_at = Column(
         String(50),
         nullable=False,

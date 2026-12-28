@@ -28,7 +28,9 @@ from auth import (
     hash_password,
     require_host,
     require_owner,
-    require_owner_unlock,
+    require_owner_unlock_write,
+    require_read_access,
+    require_write_access,
     verify_password,
 )
 from database import (
@@ -49,6 +51,21 @@ from models import (
     Worker,
     YearlyReport,
 )
+from plan_config import (
+    TRIAL_DAYS,
+    CodedHTTPException,
+    aggregate_category_counts,
+    assert_not_suspended,
+    build_subscription_payload,
+    count_stock_items_by_prefix,
+    extract_item_code_prefix,
+    get_effective_limits,
+    get_effective_status,
+    get_shop_subscription_payload,
+    normalize_utc_datetime,
+    require_feature,
+    utc_now,
+)
 from schemas import (
     AuthResponse,
     BackupRestoreRequest,
@@ -62,8 +79,10 @@ from schemas import (
     CategoryResponse,
     ExchangeBillCreate,
     HostOverviewResponse,
-    HostStorageResponse,
+    HostShopSubscriptionResponse,
     HostShopSummary,
+    HostStorageResponse,
+    HostSubscriptionUpdate,
     OwnerChangeSudoPasswordRequest,
     OwnerLogoResponse,
     OwnerLogoUpdateRequest,
@@ -76,6 +95,7 @@ from schemas import (
     ShopLoginRequest,
     ShopRegisterRequest,
     ShopSettingsUpdate,
+    ShopSubscriptionResponse,
     ShopUserResponse,
     StockCreate,
     StockResponse,
@@ -180,6 +200,10 @@ def ensure_host_account() -> None:
                 password_hash=hash_password(HOST_ADMIN_PASSWORD),
                 role="host",
                 is_active=True,
+                plan="large",
+                is_trial=False,
+                access_status="active",
+                plan_expires_at=None,
             )
             db.add(host_account)
 
@@ -188,6 +212,10 @@ def ensure_host_account() -> None:
             account.owner_name = "Charith Madhushanka"
             account.role = "host"
             account.is_active = True
+            account.plan = "large"
+            account.is_trial = False
+            account.access_status = "active"
+            account.plan_expires_at = None
             if not verify_password(HOST_ADMIN_PASSWORD, account.password_hash):
                 account.password_hash = hash_password(HOST_ADMIN_PASSWORD)
 
@@ -242,6 +270,79 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(title="Salty Retail API", lifespan=lifespan)
 app.add_middleware(GZipMiddleware, minimum_size=500)
+
+
+@app.exception_handler(CodedHTTPException)
+async def coded_http_exception_handler(_request: Request, exc: CodedHTTPException):
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"detail": exc.detail, "code": exc.code},
+    )
+
+
+def serialize_shop_user(db: Session, shop: ShopAccount) -> ShopUserResponse:
+    """Serialize ShopAccount with its subscription payload (without admin_note)."""
+    subscription_data = get_shop_subscription_payload(
+        db, shop, include_admin_note=False
+    )
+    return ShopUserResponse(
+        id=shop.id,
+        shop_name=shop.shop_name,
+        owner_name=shop.owner_name,
+        phone_number=shop.phone_number,
+        role=shop.role,
+        card_commission_rate=shop.card_commission_rate,
+        brand_logo_data_url=shop.brand_logo_data_url,
+        subscription=ShopSubscriptionResponse.model_validate(subscription_data),
+    )
+
+
+def build_host_shop_summary(
+    db: Session,
+    shop: ShopAccount,
+) -> HostShopSummary:
+    """Build a single HostShopSummary with full subscription info including admin_note."""
+    stock_codes = (
+        db.query(StockItem.code)
+        .filter(StockItem.shop_id == shop.id)
+        .all()
+    )
+    category_counts = aggregate_category_counts(code for (code,) in stock_codes)
+    total_worker_count = int(
+        db.query(func.count(Worker.id))
+        .filter(Worker.shop_id == shop.id)
+        .scalar()
+        or 0
+    )
+    active_worker_count = int(
+        db.query(func.count(Worker.id))
+        .filter(Worker.shop_id == shop.id, Worker.is_active.is_(True))
+        .scalar()
+        or 0
+    )
+    bill_count = int(
+        db.query(func.count(Bill.id))
+        .filter(Bill.shop_id == shop.id)
+        .scalar()
+        or 0
+    )
+    sub_payload = build_subscription_payload(
+        shop,
+        workers_count=active_worker_count,
+        category_counts=category_counts,
+        include_admin_note=True,
+    )
+    return HostShopSummary(
+        id=shop.id,
+        shop_name=shop.shop_name,
+        owner_name=shop.owner_name,
+        phone_number=shop.phone_number,
+        created_at=shop.created_at,
+        stock_count=len(stock_codes),
+        worker_count=total_worker_count,
+        bill_count=bill_count,
+        subscription=HostShopSubscriptionResponse.model_validate(sub_payload),
+    )
 
 
 @app.exception_handler(RequestValidationError)
@@ -375,6 +476,10 @@ def register_shop(payload: ShopRegisterRequest, db: Session = Depends(get_db)):
         owner_sudo_password_hash=hash_password(payload.owner_sudo_password),
         role="owner",
         is_active=True,
+        plan="medium",
+        is_trial=True,
+        access_status="active",
+        plan_expires_at=utc_now() + timedelta(days=TRIAL_DAYS),
     )
     db.add(shop)
     try:
@@ -390,7 +495,7 @@ def register_shop(payload: ShopRegisterRequest, db: Session = Depends(get_db)):
         )
     return AuthResponse(
         access_token=create_access_token(shop),
-        user=ShopUserResponse.model_validate(shop),
+        user=serialize_shop_user(db, shop),
     )
 
 
@@ -412,10 +517,11 @@ def login_shop(payload: ShopLoginRequest, db: Session = Depends(get_db)):
             status_code=status.HTTP_403_FORBIDDEN,
             detail="This shop account is inactive.",
         )
-    ensure_year_rollover(db, shop.id)
+    if get_effective_status(shop) != "suspended":
+        ensure_year_rollover(db, shop.id)
     return AuthResponse(
         access_token=create_access_token(shop),
-        user=ShopUserResponse.model_validate(shop),
+        user=serialize_shop_user(db, shop),
     )
 
 
@@ -424,8 +530,9 @@ def get_me(
     current_shop: ShopAccount = Depends(get_current_shop),
     db: Session = Depends(get_db),
 ):
-    ensure_year_rollover(db, current_shop.id)
-    return current_shop
+    if get_effective_status(current_shop) != "suspended":
+        ensure_year_rollover(db, current_shop.id)
+    return serialize_shop_user(db, current_shop)
 
 
 def validate_brand_logo_data_url(raw_data_url: str) -> str:
@@ -483,6 +590,7 @@ def verify_owner_sudo(
     payload: OwnerVerifySudoRequest,
     current_shop: ShopAccount = Depends(require_owner),
 ):
+    assert_not_suspended(current_shop)
     if not current_shop.owner_sudo_password_hash or not verify_password(
         payload.sudo_password, current_shop.owner_sudo_password_hash
     ):
@@ -499,7 +607,7 @@ def verify_owner_sudo(
 @app.put("/api/owner/sudo-password", response_model=OwnerOkResponse)
 def update_owner_sudo_password(
     payload: OwnerChangeSudoPasswordRequest,
-    current_shop: ShopAccount = Depends(require_owner_unlock),
+    current_shop: ShopAccount = Depends(require_owner_unlock_write),
     db: Session = Depends(get_db),
 ):
     if not current_shop.owner_sudo_password_hash or not verify_password(
@@ -538,7 +646,7 @@ def update_owner_sudo_password(
 @app.put("/api/owner/logo", response_model=OwnerLogoResponse)
 def update_owner_logo(
     payload: OwnerLogoUpdateRequest,
-    current_shop: ShopAccount = Depends(require_owner_unlock),
+    current_shop: ShopAccount = Depends(require_owner_unlock_write),
     db: Session = Depends(get_db),
 ):
     validated_data_url = validate_brand_logo_data_url(payload.brand_logo_data_url)
@@ -550,7 +658,7 @@ def update_owner_logo(
 
 @app.delete("/api/owner/logo", response_model=OwnerLogoResponse)
 def delete_owner_logo(
-    current_shop: ShopAccount = Depends(require_owner_unlock),
+    current_shop: ShopAccount = Depends(require_owner_unlock_write),
     db: Session = Depends(get_db),
 ):
     current_shop.brand_logo_data_url = None
@@ -561,7 +669,7 @@ def delete_owner_logo(
 
 @app.get("/api/categories", response_model=List[CategoryResponse])
 def list_categories(
-    current_shop: ShopAccount = Depends(get_current_shop),
+    current_shop: ShopAccount = Depends(require_read_access),
     db: Session = Depends(get_db),
 ):
     return (
@@ -579,7 +687,7 @@ def list_categories(
 )
 def create_category(
     payload: CategoryCreate,
-    current_shop: ShopAccount = Depends(get_current_shop),
+    current_shop: ShopAccount = Depends(require_write_access),
     db: Session = Depends(get_db),
 ):
     name = payload.name.strip()
@@ -633,13 +741,14 @@ def create_category(
 @app.patch("/api/shop/settings", response_model=ShopUserResponse)
 def update_shop_settings(
     payload: ShopSettingsUpdate,
-    current_shop: ShopAccount = Depends(get_current_shop),
+    current_shop: ShopAccount = Depends(require_write_access),
     db: Session = Depends(get_db),
 ):
+    require_feature(current_shop, "bank_commission")
     current_shop.card_commission_rate = payload.card_commission_rate
     db.commit()
     db.refresh(current_shop)
-    return ShopUserResponse.model_validate(current_shop)
+    return serialize_shop_user(db, current_shop)
 
 
 @app.get("/api/host/overview", response_model=HostOverviewResponse)
@@ -653,24 +762,39 @@ def get_host_overview(
         .order_by(ShopAccount.created_at.desc(), ShopAccount.id.desc())
         .all()
     )
-    stock_counts = dict(
-        db.query(StockItem.shop_id, func.count(StockItem.id))
-        .filter(StockItem.shop_id.in_([shop.id for shop in owner_shops]))
-        .group_by(StockItem.shop_id)
-        .all()
-    )
-    worker_counts = dict(
-        db.query(Worker.shop_id, func.count(Worker.id))
-        .filter(Worker.shop_id.in_([shop.id for shop in owner_shops]))
-        .group_by(Worker.shop_id)
-        .all()
-    )
-    bill_counts = dict(
-        db.query(Bill.shop_id, func.count(Bill.id))
-        .filter(Bill.shop_id.in_([shop.id for shop in owner_shops]))
-        .group_by(Bill.shop_id)
-        .all()
-    )
+    owner_shop_ids = [shop.id for shop in owner_shops]
+    stock_counts: dict[int, int] = {}
+    category_codes_by_shop: dict[int, list[str]] = {}
+    worker_counts: dict[int, int] = {}
+    active_worker_counts: dict[int, int] = {}
+    bill_counts: dict[int, int] = {}
+    if owner_shop_ids:
+        for shop_id, code in (
+            db.query(StockItem.shop_id, StockItem.code)
+            .filter(StockItem.shop_id.in_(owner_shop_ids))
+            .all()
+        ):
+            stock_counts[shop_id] = stock_counts.get(shop_id, 0) + 1
+            category_codes_by_shop.setdefault(shop_id, []).append(code)
+        worker_counts = dict(
+            db.query(Worker.shop_id, func.count(Worker.id))
+            .filter(Worker.shop_id.in_(owner_shop_ids))
+            .group_by(Worker.shop_id)
+            .all()
+        )
+        active_worker_counts = dict(
+            db.query(Worker.shop_id, func.count(Worker.id))
+            .filter(Worker.shop_id.in_(owner_shop_ids), Worker.is_active.is_(True))
+            .group_by(Worker.shop_id)
+            .all()
+        )
+        bill_counts = dict(
+            db.query(Bill.shop_id, func.count(Bill.id))
+            .filter(Bill.shop_id.in_(owner_shop_ids))
+            .group_by(Bill.shop_id)
+            .all()
+        )
+    now = utc_now()
     summaries = [
         HostShopSummary(
             id=shop.id,
@@ -681,6 +805,17 @@ def get_host_overview(
             stock_count=int(stock_counts.get(shop.id, 0)),
             worker_count=int(worker_counts.get(shop.id, 0)),
             bill_count=int(bill_counts.get(shop.id, 0)),
+            subscription=HostShopSubscriptionResponse.model_validate(
+                build_subscription_payload(
+                    shop,
+                    workers_count=int(active_worker_counts.get(shop.id, 0)),
+                    category_counts=aggregate_category_counts(
+                        category_codes_by_shop.get(shop.id, ())
+                    ),
+                    include_admin_note=True,
+                    now=now,
+                )
+            ),
         )
         for shop in owner_shops
     ]
@@ -690,6 +825,97 @@ def get_host_overview(
         total_bills=sum(bill_counts.values()),
         shops=summaries,
     )
+
+
+@app.patch("/api/host/shops/{shop_id}/subscription", response_model=HostShopSummary)
+def update_shop_subscription_as_host(
+    shop_id: int,
+    payload: HostSubscriptionUpdate,
+    _host: ShopAccount = Depends(require_host),
+    db: Session = Depends(get_db),
+):
+    shop = db.query(ShopAccount).filter(ShopAccount.id == shop_id).first()
+    if shop is None:
+        raise HTTPException(status_code=404, detail="Shop account not found.")
+    if shop.role == "host":
+        raise HTTPException(
+            status_code=400,
+            detail="Host account subscription cannot be modified.",
+        )
+
+    fields_set = payload.model_fields_set
+    if payload.clear_expiry and payload.extend_days is not None:
+        raise HTTPException(
+            status_code=400,
+            detail="Cannot combine clear_expiry with extend_days in the same request.",
+        )
+
+    if "plan" in fields_set and payload.plan is not None:
+        shop.plan = payload.plan
+    if "is_trial" in fields_set and payload.is_trial is not None:
+        shop.is_trial = payload.is_trial
+
+    if payload.clear_expiry:
+        shop.plan_expires_at = None
+    elif "plan_expires_at" in fields_set:
+        shop.plan_expires_at = normalize_utc_datetime(payload.plan_expires_at)
+
+    if payload.extend_days is not None:
+        now = utc_now()
+        current_expiry = normalize_utc_datetime(shop.plan_expires_at)
+        base = current_expiry if (current_expiry is not None and current_expiry > now) else now
+        shop.plan_expires_at = base + timedelta(days=payload.extend_days)
+
+    if "max_workers_override" in fields_set:
+        shop.max_workers_override = payload.max_workers_override
+    if "max_items_per_category_override" in fields_set:
+        shop.max_items_per_category_override = payload.max_items_per_category_override
+    if "admin_note" in fields_set:
+        shop.admin_note = payload.admin_note
+
+    db.commit()
+    db.refresh(shop)
+    return build_host_shop_summary(db, shop)
+
+
+@app.post("/api/host/shops/{shop_id}/suspend", response_model=HostShopSummary)
+def suspend_shop_as_host(
+    shop_id: int,
+    _host: ShopAccount = Depends(require_host),
+    db: Session = Depends(get_db),
+):
+    shop = db.query(ShopAccount).filter(ShopAccount.id == shop_id).first()
+    if shop is None:
+        raise HTTPException(status_code=404, detail="Shop account not found.")
+    if shop.role == "host":
+        raise HTTPException(
+            status_code=400,
+            detail="Host accounts cannot be suspended.",
+        )
+    shop.access_status = "suspended"
+    db.commit()
+    db.refresh(shop)
+    return build_host_shop_summary(db, shop)
+
+
+@app.post("/api/host/shops/{shop_id}/unsuspend", response_model=HostShopSummary)
+def unsuspend_shop_as_host(
+    shop_id: int,
+    _host: ShopAccount = Depends(require_host),
+    db: Session = Depends(get_db),
+):
+    shop = db.query(ShopAccount).filter(ShopAccount.id == shop_id).first()
+    if shop is None:
+        raise HTTPException(status_code=404, detail="Shop account not found.")
+    if shop.role == "host":
+        raise HTTPException(
+            status_code=400,
+            detail="Host accounts cannot be modified.",
+        )
+    shop.access_status = "active"
+    db.commit()
+    db.refresh(shop)
+    return build_host_shop_summary(db, shop)
 
 
 @app.get("/api/host/storage", response_model=HostStorageResponse)
@@ -2061,7 +2287,7 @@ def ensure_year_rollover(db: Session, shop_id: int) -> None:
 
 @app.get("/api/stock", response_model=List[StockResponse])
 def list_stock(
-    current_shop: ShopAccount = Depends(get_current_shop),
+    current_shop: ShopAccount = Depends(require_read_access),
     db: Session = Depends(get_db),
 ):
     ensure_year_rollover(db, current_shop.id)
@@ -2077,7 +2303,7 @@ def list_stock(
 @app.get("/api/stock/next-code/{category}")
 def get_next_code(
     category: str,
-    current_shop: ShopAccount = Depends(get_current_shop),
+    current_shop: ShopAccount = Depends(require_read_access),
     db: Session = Depends(get_db),
 ):
     return {"code": next_item_code(db, current_shop.id, category)}
@@ -2086,7 +2312,7 @@ def get_next_code(
 @app.post("/api/stock", response_model=StockResponse, status_code=status.HTTP_201_CREATED)
 def create_stock_item(
     payload: StockCreate,
-    current_shop: ShopAccount = Depends(get_current_shop),
+    current_shop: ShopAccount = Depends(require_write_access),
     db: Session = Depends(get_db),
 ):
     category = (
@@ -2099,6 +2325,21 @@ def create_stock_item(
     )
     if category is None:
         raise HTTPException(status_code=400, detail="Unknown stock category.")
+    limits = get_effective_limits(current_shop)
+    max_items_per_category = limits["max_items_per_category"]
+    if max_items_per_category is not None:
+        category_prefix = extract_item_code_prefix(category.code_prefix)
+        current_count = count_stock_items_by_prefix(db, current_shop.id, category_prefix)
+        if current_count >= max_items_per_category:
+            raise CodedHTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=(
+                    f"Category '{category.name}' ({category_prefix}) has reached the "
+                    f"limit of {max_items_per_category} items for your current plan. "
+                    "Upgrade to add more items."
+                ),
+                code="LIMIT_STOCK_CATEGORY",
+            )
     name = payload.name.strip()
     if not name:
         raise HTTPException(status_code=422, detail="Item name cannot be empty.")
@@ -2135,7 +2376,7 @@ def create_stock_item(
 def restock_item(
     item_id: int,
     payload: RestockRequest,
-    current_shop: ShopAccount = Depends(require_owner_unlock),
+    current_shop: ShopAccount = Depends(require_owner_unlock_write),
     db: Session = Depends(get_db),
 ):
     item = (
@@ -2157,7 +2398,7 @@ def restock_item(
 def update_stock_item(
     item_id: int,
     payload: StockUpdate,
-    current_shop: ShopAccount = Depends(require_owner_unlock),
+    current_shop: ShopAccount = Depends(require_owner_unlock_write),
     db: Session = Depends(get_db),
 ):
     item = (
@@ -2206,7 +2447,7 @@ def update_stock_item(
 @app.delete("/api/stock/{item_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_stock_item(
     item_id: int,
-    current_shop: ShopAccount = Depends(require_owner_unlock),
+    current_shop: ShopAccount = Depends(require_owner_unlock_write),
     db: Session = Depends(get_db),
 ):
     item = (
@@ -2224,7 +2465,7 @@ def delete_stock_item(
 
 @app.get("/api/workers", response_model=List[WorkerResponse])
 def list_workers(
-    current_shop: ShopAccount = Depends(get_current_shop),
+    current_shop: ShopAccount = Depends(require_read_access),
     db: Session = Depends(get_db),
 ):
     return (
@@ -2238,12 +2479,30 @@ def list_workers(
 @app.post("/api/workers", response_model=WorkerResponse, status_code=status.HTTP_201_CREATED)
 def create_worker(
     payload: WorkerCreate,
-    current_shop: ShopAccount = Depends(get_current_shop),
+    current_shop: ShopAccount = Depends(require_write_access),
     db: Session = Depends(get_db),
 ):
     name = payload.name.strip()
     if not name:
         raise HTTPException(status_code=422, detail="Worker name cannot be empty.")
+    limits = get_effective_limits(current_shop)
+    max_workers = limits["max_workers"]
+    if max_workers is not None:
+        active_worker_count = int(
+            db.query(func.count(Worker.id))
+            .filter(Worker.shop_id == current_shop.id, Worker.is_active.is_(True))
+            .scalar()
+            or 0
+        )
+        if active_worker_count >= max_workers:
+            raise CodedHTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=(
+                    f"Worker limit reached ({max_workers} active workers for your "
+                    "current plan). Upgrade to add more workers."
+                ),
+                code="LIMIT_WORKERS",
+            )
     duplicate = (
         db.query(Worker)
         .filter(
@@ -2266,7 +2525,7 @@ def create_worker(
 def update_worker(
     worker_id: int,
     payload: WorkerUpdate,
-    current_shop: ShopAccount = Depends(get_current_shop),
+    current_shop: ShopAccount = Depends(require_write_access),
     db: Session = Depends(get_db),
 ):
     worker = (
@@ -2304,7 +2563,7 @@ def update_worker(
 @app.delete("/api/workers/{worker_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_worker(
     worker_id: int,
-    current_shop: ShopAccount = Depends(get_current_shop),
+    current_shop: ShopAccount = Depends(require_write_access),
     db: Session = Depends(get_db),
 ):
     worker = (
@@ -2331,7 +2590,7 @@ def list_bills(
     end_date: str | None = Query(default=None),
     limit: int = Query(default=500, ge=1, le=1000),
     offset: int = Query(default=0, ge=0),
-    current_shop: ShopAccount = Depends(get_current_shop),
+    current_shop: ShopAccount = Depends(require_read_access),
     db: Session = Depends(get_db),
 ):
     if year is not None and (
@@ -2414,7 +2673,7 @@ def list_bills(
 
 @app.get("/api/yearly-reports", response_model=List[YearlyReportListItem])
 def list_yearly_reports(
-    current_shop: ShopAccount = Depends(get_current_shop),
+    current_shop: ShopAccount = Depends(require_read_access),
     db: Session = Depends(get_db),
 ):
     ensure_year_rollover(db, current_shop.id)
@@ -2462,7 +2721,7 @@ def list_yearly_reports(
 )
 def get_yearly_report(
     year: int,
-    current_shop: ShopAccount = Depends(get_current_shop),
+    current_shop: ShopAccount = Depends(require_read_access),
     db: Session = Depends(get_db),
 ):
     ensure_year_rollover(db, current_shop.id)
@@ -2488,7 +2747,7 @@ def get_yearly_report(
 )
 def delete_yearly_report(
     year: int,
-    current_shop: ShopAccount = Depends(get_current_shop),
+    current_shop: ShopAccount = Depends(require_write_access),
     db: Session = Depends(get_db),
 ):
     ensure_year_rollover(db, current_shop.id)
@@ -2513,9 +2772,10 @@ def delete_yearly_report(
 @app.get("/api/bills/return-lookup/{bill_number_input}", response_model=ReturnLookupResponse)
 def lookup_bill_for_return(
     bill_number_input: str,
-    current_shop: ShopAccount = Depends(get_current_shop),
+    current_shop: ShopAccount = Depends(require_read_access),
     db: Session = Depends(get_db),
 ):
+    require_feature(current_shop, "returns_exchange")
     ensure_year_rollover(db, current_shop.id)
     digits = parse_bill_number_digits(bill_number_input)
     target = f"BILL-{digits}"
@@ -2587,9 +2847,10 @@ def lookup_bill_for_return(
 @app.post("/api/bills/exchange", response_model=BillResponse, status_code=status.HTTP_201_CREATED)
 def create_exchange_bill(
     payload: ExchangeBillCreate,
-    current_shop: ShopAccount = Depends(get_current_shop),
+    current_shop: ShopAccount = Depends(require_write_access),
     db: Session = Depends(get_db),
 ):
+    require_feature(current_shop, "returns_exchange")
     ensure_year_rollover(db, current_shop.id)
     if not payload.returned_items:
         raise HTTPException(
@@ -2955,7 +3216,7 @@ def parse_bill_date_bound(value: str, *, is_end: bool) -> datetime:
 @app.post("/api/bills", response_model=BillResponse, status_code=status.HTTP_201_CREATED)
 def create_bill(
     payload: BillCreate,
-    current_shop: ShopAccount = Depends(get_current_shop),
+    current_shop: ShopAccount = Depends(require_write_access),
     db: Session = Depends(get_db),
 ):
     ensure_year_rollover(db, current_shop.id)
@@ -3061,7 +3322,7 @@ def create_bill(
 def update_bill(
     bill_id: int,
     payload: BillUpdate,
-    current_shop: ShopAccount = Depends(get_current_shop),
+    current_shop: ShopAccount = Depends(require_write_access),
     db: Session = Depends(get_db),
 ):
     ensure_year_rollover(db, current_shop.id)
@@ -3284,9 +3545,10 @@ def update_bill(
 )
 async def restore_database_backup(
     request: Request,
-    current_shop: ShopAccount = Depends(get_current_shop),
+    current_shop: ShopAccount = Depends(require_write_access),
     db: Session = Depends(get_db),
 ):
+    require_feature(current_shop, "backup_restore")
     content_length = request.headers.get("content-length")
     if content_length is not None:
         try:

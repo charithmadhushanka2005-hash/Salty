@@ -141,6 +141,48 @@ SAFE_COLUMN_MIGRATIONS: Sequence[Tuple[str, str, str, str]] = (
         "TEXT",
         "TEXT",
     ),
+    (
+        "shops",
+        "plan",
+        "VARCHAR(20) DEFAULT 'large'",
+        "VARCHAR(20) DEFAULT 'large'",
+    ),
+    (
+        "shops",
+        "is_trial",
+        "BOOLEAN DEFAULT FALSE",
+        "BOOLEAN DEFAULT 0",
+    ),
+    (
+        "shops",
+        "access_status",
+        "VARCHAR(20) DEFAULT 'active'",
+        "VARCHAR(20) DEFAULT 'active'",
+    ),
+    (
+        "shops",
+        "plan_expires_at",
+        "TIMESTAMPTZ",
+        "DATETIME",
+    ),
+    (
+        "shops",
+        "max_workers_override",
+        "INTEGER",
+        "INTEGER",
+    ),
+    (
+        "shops",
+        "max_items_per_category_override",
+        "INTEGER",
+        "INTEGER",
+    ),
+    (
+        "shops",
+        "admin_note",
+        "TEXT",
+        "TEXT",
+    ),
 )
 DEFAULT_CATEGORY_MISSING_SQL = """
     SELECT EXISTS (
@@ -658,6 +700,23 @@ def run_safe_column_migrations(
             "SELECT EXISTS (SELECT 1 FROM shops WHERE last_archived_year IS NULL)",
             "UPDATE shops SET last_archived_year = 0 "
             "WHERE last_archived_year IS NULL",
+        ),
+        (
+            "shops",
+            "SELECT EXISTS (SELECT 1 FROM shops WHERE plan IS NULL)",
+            "UPDATE shops SET plan = 'large' WHERE plan IS NULL",
+        ),
+        (
+            "shops",
+            "SELECT EXISTS (SELECT 1 FROM shops WHERE is_trial IS NULL)",
+            "UPDATE shops SET is_trial = FALSE WHERE is_trial IS NULL"
+            if target_engine.dialect.name == "postgresql"
+            else "UPDATE shops SET is_trial = 0 WHERE is_trial IS NULL",
+        ),
+        (
+            "shops",
+            "SELECT EXISTS (SELECT 1 FROM shops WHERE access_status IS NULL)",
+            "UPDATE shops SET access_status = 'active' WHERE access_status IS NULL",
         ),
         (
             "bills",
