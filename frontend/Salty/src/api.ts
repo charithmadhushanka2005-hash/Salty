@@ -974,9 +974,10 @@ export async function getYearlyReport(
   )
 }
 
-export async function deleteYearlyReport(year: number): Promise<void> {
+export async function deleteYearlyReport(year: number, ownerToken: string): Promise<void> {
   await apiFetch<void>(`/yearly-reports/${encodeURIComponent(String(year))}`, {
     method: 'DELETE',
+    headers: { 'X-Owner-Token': ownerToken },
   })
 }
 

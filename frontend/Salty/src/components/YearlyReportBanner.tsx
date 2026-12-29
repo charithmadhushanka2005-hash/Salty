@@ -26,6 +26,7 @@ export default function YearlyReportBanner({
   const [step1Downloaded, setStep1Downloaded] = useState(false)
   const [downloading, setDownloading] = useState(false)
   const [deleting, setDeleting] = useState(false)
+  const [sudoPassword, setSudoPassword] = useState('')
   const [modalError, setModalError] = useState('')
   const [confirmationToast, setConfirmationToast] = useState('')
 
@@ -45,6 +46,7 @@ export default function YearlyReportBanner({
     if (deleting || downloading) return
     setActiveReport(null)
     setStep1Downloaded(false)
+    setSudoPassword('')
     setModalError('')
   }, [deleting, downloading])
 
@@ -63,6 +65,7 @@ export default function YearlyReportBanner({
   function openReportModal(report: YearlyReportMeta) {
     setActiveReport(report)
     setStep1Downloaded(false)
+    setSudoPassword('')
     setModalError('')
     setConfirmationToast('')
   }
@@ -90,11 +93,16 @@ export default function YearlyReportBanner({
 
   async function handleStep2Delete() {
     if (!activeReport || !step1Downloaded) return
+    if (!sudoPassword.trim()) {
+      setModalError('Enter your Owner Sudo Password to permanently delete this report.')
+      return
+    }
     const targetYear = activeReport.report_year
     setDeleting(true)
     setModalError('')
     try {
-      await api.deleteYearlyReport(targetYear)
+      const { owner_token } = await api.verifyOwnerSudo(sudoPassword)
+      await api.deleteYearlyReport(targetYear, owner_token)
       let refreshed: YearlyReportMeta[] = []
       try {
         refreshed = await api.getYearlyReports()
@@ -104,6 +112,7 @@ export default function YearlyReportBanner({
       setReports(refreshed)
       setActiveReport(null)
       setStep1Downloaded(false)
+      setSudoPassword('')
       setConfirmationToast(
         `${targetYear} Full Year Report was permanently deleted from the database.`,
       )
@@ -287,10 +296,26 @@ export default function YearlyReportBanner({
                 <p>
                   Once you have verified the PDF file saved properly on your device, permanently remove this summary from the database to save cloud storage.
                 </p>
+                {step1Downloaded && (
+                  <label className="stock-modal-field">
+                    <span>Owner Sudo Password</span>
+                    <input
+                      type="password"
+                      value={sudoPassword}
+                      autoComplete="off"
+                      disabled={deleting}
+                      placeholder="Enter Owner Sudo Password"
+                      onChange={(event) => {
+                        setSudoPassword(event.target.value)
+                        setModalError('')
+                      }}
+                    />
+                  </label>
+                )}
                 <button
                   type="button"
                   className="button yearly-archive-delete-btn"
-                  disabled={!step1Downloaded || downloading || deleting}
+                  disabled={!step1Downloaded || downloading || deleting || !sudoPassword.trim()}
                   onClick={() => void handleStep2Delete()}
                 >
                   {deleting

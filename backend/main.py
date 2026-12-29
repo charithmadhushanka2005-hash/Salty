@@ -59,6 +59,7 @@ from plan_config import (
     build_subscription_payload,
     count_stock_items_by_prefix,
     extract_item_code_prefix,
+    get_effective_features,
     get_effective_limits,
     get_effective_status,
     get_shop_receipt_settings_payload,
@@ -2780,7 +2781,7 @@ def get_yearly_report(
 )
 def delete_yearly_report(
     year: int,
-    current_shop: ShopAccount = Depends(require_write_access),
+    current_shop: ShopAccount = Depends(require_owner_unlock_write),
     db: Session = Depends(get_db),
 ):
     ensure_year_rollover(db, current_shop.id)
@@ -2993,7 +2994,7 @@ def create_exchange_bill(
                         "quantity": take,
                         "unit_price": unit_price,
                         "buying_price": buying_price,
-                        "line_total": round(unit_price * take, 2),
+                        "line_total": round_currency(unit_price * take),
                         "orig_category": orig_cat,
                         "original_worker_id": orig_worker_id,
                         "original_worker_name": orig_worker_name,
@@ -3124,13 +3125,13 @@ def create_exchange_bill(
             stock_item.quantity -= line.quantity
 
         # 6. Compute exchange financials (no cash refund!)
-        return_credit_amount = round(
-            sum(row["line_total"] for row in return_rows_to_create), 2
+        return_credit_amount = round_currency(
+            sum(row["line_total"] for row in return_rows_to_create)
         )
-        new_items_total = round(
-            sum(line.quantity * line.selling_price for line, _, _ in resolved_new), 2
+        new_items_total = round_currency(
+            sum(line.quantity * line.selling_price for line, _, _ in resolved_new)
         )
-        extra_to_pay = round(max(0.0, new_items_total - return_credit_amount), 2)
+        extra_to_pay = round_currency(max(0.0, new_items_total - return_credit_amount))
 
         if extra_to_pay == 0.0:
             payment_method = "cash"
@@ -3138,9 +3139,18 @@ def create_exchange_bill(
             card_commission_amount = 0.0
         elif payload.payment_method == "card":
             payment_method = "card"
-            card_commission_rate = float(current_shop.card_commission_rate)
-            card_commission_amount = round(
-                extra_to_pay * (card_commission_rate / 100.0), 2
+            can_apply_commission = bool(
+                get_effective_features(current_shop).get("bank_commission", False)
+            )
+            card_commission_rate = (
+                float(current_shop.card_commission_rate)
+                if can_apply_commission
+                else 0.0
+            )
+            card_commission_amount = (
+                round_currency(extra_to_pay * (card_commission_rate / 100.0))
+                if can_apply_commission
+                else 0.0
             )
         else:
             payment_method = "cash"
@@ -3232,7 +3242,7 @@ def parse_bill_date_bound(value: str, *, is_end: bool) -> datetime:
     try:
         if re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
             parsed_date = date.fromisoformat(value)
-            bound = datetime.combine(parsed_date, datetime_time.min, tzinfo=timezone.utc)
+            bound = datetime.combine(parsed_date, datetime_time.min, tzinfo=SRI_LANKA_TZ)
             return bound + timedelta(days=1) if is_end else bound
         normalized = value[:-1] + "+00:00" if value.endswith("Z") else value
         bound = datetime.fromisoformat(normalized)
@@ -3254,27 +3264,32 @@ def create_bill(
 ):
     ensure_year_rollover(db, current_shop.id)
     try:
+        requested_codes = sorted(
+            {normalize_item_code(line.item_code) for line in payload.items}
+        )
+        locked_stock = (
+            db.query(StockItem)
+            .filter(
+                func.lower(StockItem.code).in_(requested_codes),
+                StockItem.shop_id == current_shop.id,
+            )
+            .order_by(StockItem.id)
+            .with_for_update()
+            .all()
+        )
+        stock_by_code: dict[str, StockItem] = {
+            normalize_item_code(item.code): item for item in locked_stock
+        }
         requested: dict[int, int] = {}
-        stock_by_code: dict[str, StockItem] = {}
         resolved = []
         for line in payload.items:
             normalized_code = normalize_item_code(line.item_code)
             item = stock_by_code.get(normalized_code)
             if item is None:
-                item = (
-                    db.query(StockItem)
-                    .filter(
-                        func.lower(StockItem.code) == normalized_code,
-                        StockItem.shop_id == current_shop.id,
-                    )
-                    .first()
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"Stock item {line.item_code} was not found.",
                 )
-                if item is None:
-                    raise HTTPException(
-                        status_code=404,
-                        detail=f"Stock item {line.item_code} was not found.",
-                    )
-                stock_by_code[normalized_code] = item
             worker = (
                 db.query(Worker)
                 .filter(
@@ -3296,17 +3311,20 @@ def create_bill(
                     detail=f"Insufficient stock for {item.code}. Available: {item.quantity}.",
                 )
 
-        total_amount = round(
-            sum(line.quantity * line.selling_price for line, _, _ in resolved), 2
+        total_amount = round_currency(
+            sum(line.quantity * line.selling_price for line, _, _ in resolved)
+        )
+        can_apply_commission = bool(
+            get_effective_features(current_shop).get("bank_commission", False)
         )
         card_commission_rate = (
             float(current_shop.card_commission_rate)
-            if payload.payment_method == "card"
+            if payload.payment_method == "card" and can_apply_commission
             else 0.0
         )
         card_commission_amount = (
-            round(total_amount * (card_commission_rate / 100.0), 2)
-            if payload.payment_method == "card"
+            round_currency(total_amount * (card_commission_rate / 100.0))
+            if payload.payment_method == "card" and can_apply_commission
             else 0.0
         )
         bill = Bill(
@@ -3501,21 +3519,24 @@ def update_bill(
                     ),
                 )
 
-        total_amount = round(
-            sum(line.quantity * line.selling_price for line, _, _ in resolved), 2
+        total_amount = round_currency(
+            sum(line.quantity * line.selling_price for line, _, _ in resolved)
         )
-        if payload.payment_method == "card":
+        can_apply_commission = bool(
+            get_effective_features(current_shop).get("bank_commission", False)
+        )
+        if payload.payment_method == "card" and can_apply_commission:
             card_commission_rate = (
                 float(bill.card_commission_rate)
-                if bill.payment_method == "card"
+                if bill.payment_method == "card" and bill.card_commission_rate > 0
                 else float(
                     current_shop.card_commission_rate
                     if current_shop.card_commission_rate is not None
                     else 3.0
                 )
             )
-            card_commission_amount = round(
-                total_amount * (card_commission_rate / 100.0), 2
+            card_commission_amount = round_currency(
+                total_amount * (card_commission_rate / 100.0)
             )
         else:
             card_commission_rate = 0.0
