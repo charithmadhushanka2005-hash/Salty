@@ -14,9 +14,12 @@ import * as api from '../api'
 import { openSmsBill, openWhatsAppBill } from '../utils/billMessaging'
 import { normalizeItemCode } from '../utils/itemCode'
 import { hasFeature } from '../utils/planAccess'
+import { loadDevicePrinterSettings } from '../utils/printerSettings'
+import { printThermalBill } from '../utils/thermalBillPrint'
 import type { UpgradePromptContext } from './UpgradeModal'
 
 interface SellingPageProps {
+  shopId: number
   shopName: string
   brandLogoDataUrl: string | null
   ownerName: string
@@ -152,6 +155,7 @@ function createHistoryDays(todayKey: string, bills: Bill[]): HistoryDay[] {
 }
 
 export default function SellingPage({
+  shopId,
   shopName,
   brandLogoDataUrl,
   ownerName,
@@ -189,10 +193,12 @@ export default function SellingPage({
   const [editingBill, setEditingBill] = useState<Bill | null>(null)
   const [submitError, setSubmitError] = useState('')
   const [reportError, setReportError] = useState('')
+  const [printWarning, setPrintWarning] = useState('')
   const [savingBill, setSavingBill] = useState(false)
   const [todayKey, setTodayKey] = useState(() => api.getSriLankaDateKey())
   const [selectedDate, setSelectedDate] = useState(() => api.getSriLankaDateKey())
   const previousToday = useRef<string | null>(null)
+  const lastAutoPrintedBillIdRef = useRef<number | null>(null)
   const currentSLYear = Number(todayKey.slice(0, 4)) || api.getCurrentSriLankaYear()
 
   // 10-Day Returns / Exchange state
@@ -254,7 +260,52 @@ export default function SellingPage({
     [selectedDayBills],
   )
 
+  const triggerThermalPrint = useCallback((
+    bill: Bill,
+    options: { markCompletedPrinted?: boolean; isAutoPrint?: boolean } = {},
+  ) => {
+    const handlePrintError = (error: unknown) => {
+      const message = error instanceof Error
+        ? error.message
+        : 'Could not print the thermal bill. Check your printer settings.'
+      if (options.isAutoPrint) {
+        setPrintWarning(`Bill saved, but auto-print failed: ${message}`)
+      } else {
+        setReportError(message)
+        setPrintWarning(message)
+      }
+    }
+
+    try {
+      const deviceSettings = loadDevicePrinterSettings(shopId)
+      if (options.isAutoPrint && !deviceSettings.receiptPrinter.autoPrintOnDone) {
+        return
+      }
+      if (options.markCompletedPrinted) {
+        lastAutoPrintedBillIdRef.current = bill.id
+      }
+      void printThermalBill({
+        bill,
+        shopName,
+        receiptSettings,
+        deviceSettings,
+      })
+        .then(() => {
+          setReportError('')
+          if (!options.isAutoPrint) {
+            setPrintWarning('')
+          }
+        })
+        .catch(handlePrintError)
+    } catch (error) {
+      handlePrintError(error)
+    }
+  }, [receiptSettings, shopId, shopName])
+
   const closeCompletedReceipt = useCallback(() => {
+    if (completedBill && lastAutoPrintedBillIdRef.current !== completedBill.id) {
+      triggerThermalPrint(completedBill, { markCompletedPrinted: true, isAutoPrint: true })
+    }
     setCompletedBill(null)
     setCompletedCustomerPhone('')
     setReportError('')
@@ -264,7 +315,7 @@ export default function SellingPage({
     setRows([createRow(defaultWorkerId)])
     setErrors({})
     setSubmitError('')
-  }, [defaultWorkerId])
+  }, [completedBill, defaultWorkerId, triggerThermalPrint])
 
   useEffect(() => {
     const refreshToday = () => {
@@ -1332,6 +1383,20 @@ export default function SellingPage({
           <span>{selectedDayBills.length} {selectedDayBills.length === 1 ? 'bill' : 'bills'} · {selectedDayGarments} garments sold</span>
         </div>
 
+        {printWarning && (
+          <div className="print-warning-toast" role="alert">
+            <span>{printWarning}</span>
+            <button
+              type="button"
+              className="print-warning-dismiss"
+              aria-label="Dismiss print warning"
+              onClick={() => setPrintWarning('')}
+            >
+              ×
+            </button>
+          </div>
+        )}
+
         <div className="table-scroll">
           <table className="data-table sales-history-table">
             <thead>
@@ -1393,6 +1458,14 @@ export default function SellingPage({
                         onClick={() => setReceipt(bill)}
                       >
                         View Bill
+                      </button>
+                      <button
+                        type="button"
+                        className="button button-history-receipt button-print-bill"
+                        aria-label={`Print bill ${bill.billNumber}`}
+                        onClick={() => triggerThermalPrint(bill)}
+                      >
+                        Print Bill
                       </button>
                       <button
                         type="button"
@@ -1899,12 +1972,14 @@ export default function SellingPage({
         return (
           <BillReceipt
             bill={receipt}
+            shopId={shopId}
             shopName={shopName}
             brandLogoDataUrl={brandLogoDataUrl}
             ownerName={ownerName}
             shopPhoneNumber={shopPhoneNumber}
             billFooterText={effectiveBillFooterText}
             billFooterAlign={effectiveBillFooterAlign}
+            receiptSettings={receiptSettings}
             title="Bill receipt"
             description={
               receiptPriorYear !== null
@@ -2130,6 +2205,13 @@ export default function SellingPage({
                   onClick={() => openWhatsAppBill(completedBill, shopName, completedCustomerPhone, effectiveBillFooterText)}
                 >
                   Send via WhatsApp
+                </button>
+                <button
+                  type="button"
+                  className="button completed-action-print"
+                  onClick={() => triggerThermalPrint(completedBill, { markCompletedPrinted: true })}
+                >
+                  Print Bill
                 </button>
                 <button
                   type="button"

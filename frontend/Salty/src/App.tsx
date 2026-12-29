@@ -645,6 +645,7 @@ function App() {
                 {page === 'Selling Page' && (
                   <SellingPage
                     key={currentUser.id}
+                    shopId={currentUser.id}
                     shopName={currentUser.shop_name}
                     brandLogoDataUrl={currentUser.brand_logo_data_url ?? null}
                     ownerName={currentUser.owner_name}
@@ -680,6 +681,7 @@ function App() {
                 {page === 'Dashboard' && (
                   <DashboardPage
                     key={currentUser.id}
+                    shopId={currentUser.id}
                     shopName={currentUser.shop_name}
                     brandLogoDataUrl={currentUser.brand_logo_data_url ?? null}
                     ownerName={currentUser.owner_name}

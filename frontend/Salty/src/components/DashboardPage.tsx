@@ -4,6 +4,8 @@ import BillReceipt from './BillReceipt'
 import YearlyReportBanner from './YearlyReportBanner'
 import type { Bill, ReceiptSettings, ShopCategory, ShopSubscription, StockItem, Worker } from '../types'
 import { hasFeature } from '../utils/planAccess'
+import { loadDevicePrinterSettings } from '../utils/printerSettings'
+import { printThermalBill } from '../utils/thermalBillPrint'
 import type { UpgradePromptContext } from './UpgradeModal'
 import {
   billItemCommissions,
@@ -21,6 +23,7 @@ import { compareItemCodes, normalizeItemCode } from '../utils/itemCode'
 type Perspective = 'daily' | 'monthly' | 'yearly'
 
 interface DashboardPageProps {
+  shopId: number
   shopName: string
   brandLogoDataUrl: string | null
   ownerName: string
@@ -318,6 +321,7 @@ function SalesChart({ points, perspective }: { points: ChartPoint[]; perspective
 }
 
 export default function DashboardPage({
+  shopId,
   shopName,
   brandLogoDataUrl,
   ownerName,
@@ -346,6 +350,7 @@ export default function DashboardPage({
   const [selectedMonth, setSelectedMonth] = useState(() => api.getSriLankaMonthKey(initialDate))
   const [selectedYear, setSelectedYear] = useState(() => String(api.getCurrentSriLankaYear(initialDate)))
   const [selectedBill, setSelectedBill] = useState<Bill | null>(null)
+  const [billPrintError, setBillPrintError] = useState('')
   const [dashboardBills, setDashboardBills] = useState<Bill[]>([])
   const [loadedBillRange, setLoadedBillRange] = useState<{
     key: string
@@ -1254,9 +1259,10 @@ export default function DashboardPage({
               <div><h3>Selected day&apos;s bills log</h3><p>{dayBills.length} {dayBills.length === 1 ? 'bill' : 'bills'} issued</p></div>
               <span className="log-date">{activeDate}</span>
             </div>
+            {billPrintError && <p className="form-error" role="alert">{billPrintError}</p>}
             <div className="table-scroll">
               <table className="data-table dashboard-table bill-log-table">
-                <thead><tr><th>BILL NUMBER</th><th>TIME</th><th>PAYMENT</th><th>CUSTOMER</th><th>ITEMS</th><th className="align-right">TOTAL</th><th /></tr></thead>
+                <thead><tr><th>BILL NUMBER</th><th>TIME</th><th>PAYMENT</th><th>CUSTOMER</th><th>ITEMS</th><th className="align-right">TOTAL</th><th>ACTION</th></tr></thead>
                 <tbody>
                   {dayBills.map((bill) => (
                     <tr key={bill.billNumber}>
@@ -1284,7 +1290,30 @@ export default function DashboardPage({
                         })()}
                       </td>
                       <td className="align-right table-money">{formatMoney(dayBillIncomes.get(bill.billNumber) ?? 0)}</td>
-                      <td><button type="button" className="button button-view-bill" onClick={() => setSelectedBill(bill)}>View Bill</button></td>
+                      <td>
+                        <div className="dashboard-bill-actions">
+                          <button type="button" className="button button-view-bill" onClick={() => setSelectedBill(bill)}>View Bill</button>
+                          <button
+                            type="button"
+                            className="button button-view-bill button-print-bill"
+                            aria-label={`Print bill ${bill.billNumber}`}
+                            onClick={() => {
+                              void printThermalBill({
+                                bill,
+                                shopName,
+                                receiptSettings,
+                                deviceSettings: loadDevicePrinterSettings(shopId),
+                              })
+                                .then(() => setBillPrintError(''))
+                                .catch((error: unknown) => {
+                                  setBillPrintError(error instanceof Error ? error.message : 'Could not print the thermal bill.')
+                                })
+                            }}
+                          >
+                            Print Bill
+                          </button>
+                        </div>
+                      </td>
                     </tr>
                   ))}
                   {dayBills.length === 0 && <tr><td className="dashboard-empty" colSpan={7}>No bills were issued on this date.</td></tr>}
@@ -1464,12 +1493,14 @@ export default function DashboardPage({
       {selectedBill && (
         <BillReceipt
           bill={selectedBill}
+          shopId={shopId}
           shopName={shopName}
           brandLogoDataUrl={brandLogoDataUrl}
           ownerName={ownerName}
           shopPhoneNumber={shopPhoneNumber}
           billFooterText={receiptSettings?.effective_bill_footer_text ?? null}
           billFooterAlign={receiptSettings?.bill_footer_align ?? 'center'}
+          receiptSettings={receiptSettings}
           title="Bill receipt"
           description="Review this completed customer bill."
           onClose={() => setSelectedBill(null)}

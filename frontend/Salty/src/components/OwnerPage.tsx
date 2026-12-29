@@ -14,6 +14,25 @@ import {
   type FooterInlineMarker,
 } from '../utils/billFooterFormat'
 import { hasFeature } from '../utils/planAccess'
+import {
+  LABEL_PRESET_SPECS,
+  MAX_RECEIPT_HEADER_ADDRESS_LENGTH,
+  MAX_RECEIPT_HEADER_PHONE_LENGTH,
+  loadDevicePrinterSettings,
+  saveDevicePrinterSettings,
+  type DevicePrinterSettings,
+  type LabelDarkness,
+  type LabelPrinterEngine,
+  type LabelRollColumns,
+  type LabelRollPreset,
+  type ReceiptPaperWidth,
+  type ReceiptPrinterEngine,
+} from '../utils/printerSettings'
+import {
+  buildThermalReceiptLines,
+  createSampleTestBill,
+  printTestThermalReceipt,
+} from '../utils/thermalBillPrint'
 import type { UpgradePromptContext } from './UpgradeModal'
 
 interface OwnerPageProps {
@@ -181,8 +200,19 @@ export default function OwnerPage({
   const [savingReceipt, setSavingReceipt] = useState(false)
   const [receiptError, setReceiptError] = useState('')
   const [receiptMessage, setReceiptMessage] = useState('')
+  const [deviceSettings, setDeviceSettings] = useState<DevicePrinterSettings>(
+    () => loadDevicePrinterSettings(user.id),
+  )
+  const [printerError, setPrinterError] = useState('')
+  const [printerMessage, setPrinterMessage] = useState('')
   const fileInput = useRef<HTMLInputElement>(null)
   const footerTextareaRef = useRef<HTMLTextAreaElement>(null)
+
+  useEffect(() => {
+    setDeviceSettings(loadDevicePrinterSettings(user.id))
+    setPrinterError('')
+    setPrinterMessage('')
+  }, [user.id])
 
   useEffect(() => {
     setFooterDraft(savedReceipt?.bill_footer_text ?? '')
@@ -197,6 +227,70 @@ export default function OwnerPage({
     savedReceipt?.barcode_label_note_bold,
     savedReceipt?.barcode_label_note_uppercase,
   ])
+
+  function updateLabelPreset(preset: LabelRollPreset) {
+    setPrinterError('')
+    setPrinterMessage('')
+    setDeviceSettings((prev) => {
+      if (preset === 'custom') {
+        return {
+          ...prev,
+          labelPrinter: { ...prev.labelPrinter, preset: 'custom' },
+        }
+      }
+      const spec = LABEL_PRESET_SPECS[preset]
+      return {
+        ...prev,
+        labelPrinter: {
+          ...prev.labelPrinter,
+          preset,
+          columns: spec.columns,
+          labelWidthMm: spec.labelWidthMm,
+          labelHeightMm: spec.labelHeightMm,
+          gapMm: spec.gapMm,
+          columnGapMm: spec.columnGapMm,
+        },
+      }
+    })
+  }
+
+  function handleSaveDeviceSettings(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    setPrinterError('')
+    setPrinterMessage('')
+    try {
+      const saved = saveDevicePrinterSettings(user.id, deviceSettings)
+      setDeviceSettings(saved)
+      setPrinterMessage('Hardware & printer settings saved on this device.')
+    } catch (cause) {
+      setPrinterError(
+        cause instanceof Error
+          ? cause.message
+          : 'Could not save printer settings on this device.',
+      )
+    }
+  }
+
+  async function handleTestPrintReceipt() {
+    setPrinterError('')
+    setPrinterMessage('')
+    try {
+      await printTestThermalReceipt({
+        shopName: user.shop_name,
+        receiptSettings: savedReceipt ?? null,
+        deviceSettings,
+      })
+      setPrinterMessage(
+        deviceSettings.receiptPrinter.engine === 'rawbt_escpos'
+          ? 'Sent sample test receipt to RawBT (1 copy).'
+          : 'Opened sample test receipt in browser print (1 copy).',
+      )
+    } catch (cause) {
+      setPrinterError(
+        cause instanceof Error ? cause.message : 'Could not run test receipt print.',
+      )
+    }
+  }
 
   function lockOwnerPage(messageText = '') {
     api.clearOwnerToken()
@@ -853,6 +947,593 @@ export default function OwnerPage({
               onClick={handleResetReceiptDraft}
             >
               Reset to Default
+            </button>
+          </div>
+        </form>
+      </section>
+
+      <section className="panel owner-settings-card owner-printer-card" aria-labelledby="owner-printer-title">
+        <div className="owner-printer-header">
+          <div>
+            <p className="eyebrow">HARDWARE &amp; PRINTERS</p>
+            <h2 id="owner-printer-title">Hardware &amp; Printer Settings (This Device)</h2>
+            <p className="heading-subtitle">
+              Saved locally to <strong>this device</strong> only — your counter Android tablet and back-office Windows PC keep independent printer settings. Available on all plans.
+            </p>
+          </div>
+          <span className="owner-printer-device-pill">This Device Only</span>
+        </div>
+
+        <form className="owner-printer-form" onSubmit={handleSaveDeviceSettings}>
+          <div className="owner-printer-grid">
+            {/* Subsection 1: Thermal Receipt Printer */}
+            <div className="owner-printer-panel">
+              <div className="owner-printer-subhead">
+                <h3>Thermal Receipt Printer</h3>
+                <span>Plain-text English • 1 copy</span>
+              </div>
+
+              <div className="owner-printer-fields">
+                <label className="owner-printer-field">
+                  <span>Receipt Header Phone (Optional)</span>
+                  <input
+                    type="text"
+                    className="owner-receipt-input"
+                    maxLength={MAX_RECEIPT_HEADER_PHONE_LENGTH}
+                    placeholder="e.g. 077 123 4567"
+                    value={deviceSettings.receiptHeader.phone}
+                    onChange={(event) => {
+                      setPrinterError('')
+                      setPrinterMessage('')
+                      setDeviceSettings((prev) => ({
+                        ...prev,
+                        receiptHeader: {
+                          ...prev.receiptHeader,
+                          phone: event.target.value,
+                        },
+                      }))
+                    }}
+                  />
+                </label>
+
+                <label className="owner-printer-field">
+                  <span>Receipt Header Address (Optional, up to 2 short lines)</span>
+                  <textarea
+                    className="owner-receipt-textarea owner-printer-textarea"
+                    rows={2}
+                    maxLength={MAX_RECEIPT_HEADER_ADDRESS_LENGTH}
+                    placeholder={'No. 12, Main Street\nColombo 07'}
+                    value={deviceSettings.receiptHeader.address}
+                    onChange={(event) => {
+                      setPrinterError('')
+                      setPrinterMessage('')
+                      setDeviceSettings((prev) => ({
+                        ...prev,
+                        receiptHeader: {
+                          ...prev.receiptHeader,
+                          address: event.target.value,
+                        },
+                      }))
+                    }}
+                  />
+                </label>
+
+                <div className="owner-printer-row-2">
+                  <label className="owner-printer-field">
+                    <span>Print Mode</span>
+                    <select
+                      className="owner-printer-select"
+                      value={deviceSettings.receiptPrinter.engine}
+                      onChange={(event) => {
+                        setPrinterError('')
+                        setPrinterMessage('')
+                        setDeviceSettings((prev) => ({
+                          ...prev,
+                          receiptPrinter: {
+                            ...prev.receiptPrinter,
+                            engine: event.target.value as ReceiptPrinterEngine,
+                          },
+                        }))
+                      }}
+                    >
+                      <option value="rawbt_escpos">Android Tablet — Bluetooth RawBT</option>
+                      <option value="browser_print">Windows PC / Wi-Fi — Browser Print</option>
+                    </select>
+                  </label>
+
+                  <label className="owner-printer-field">
+                    <span>Paper Width</span>
+                    <select
+                      className="owner-printer-select"
+                      value={deviceSettings.receiptPrinter.paperWidth}
+                      onChange={(event) => {
+                        setPrinterError('')
+                        setPrinterMessage('')
+                        setDeviceSettings((prev) => ({
+                          ...prev,
+                          receiptPrinter: {
+                            ...prev.receiptPrinter,
+                            paperWidth: event.target.value as ReceiptPaperWidth,
+                          },
+                        }))
+                      }}
+                    >
+                      <option value="80mm">80mm (48 chars)</option>
+                      <option value="58mm">58mm (32 chars)</option>
+                    </select>
+                  </label>
+                </div>
+              </div>
+
+              <div className="owner-printer-toggles">
+                <label className="owner-printer-toggle">
+                  <span>
+                    <strong>Auto-Print Bill on Done</strong>
+                    <small>Print 1 customer copy automatically when closing a completed sale.</small>
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={deviceSettings.receiptPrinter.autoPrintOnDone}
+                    onChange={(event) => {
+                      setPrinterError('')
+                      setPrinterMessage('')
+                      setDeviceSettings((prev) => ({
+                        ...prev,
+                        receiptPrinter: {
+                          ...prev.receiptPrinter,
+                          autoPrintOnDone: event.target.checked,
+                        },
+                      }))
+                    }}
+                  />
+                </label>
+
+                <label className="owner-printer-toggle">
+                  <span>
+                    <strong>Bottom Bill Barcode (Code 128)</strong>
+                    <small>Scannable bill number barcode for fast 10-day return lookup.</small>
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={deviceSettings.receiptPrinter.printBillBarcode}
+                    onChange={(event) => {
+                      setPrinterError('')
+                      setPrinterMessage('')
+                      setDeviceSettings((prev) => ({
+                        ...prev,
+                        receiptPrinter: {
+                          ...prev.receiptPrinter,
+                          printBillBarcode: event.target.checked,
+                        },
+                      }))
+                    }}
+                  />
+                </label>
+
+                <label className="owner-printer-toggle">
+                  <span>
+                    <strong>Auto-Cut Paper</strong>
+                    <small>Send partial cut command after printing (RawBT ESC/POS).</small>
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={deviceSettings.receiptPrinter.autoCut}
+                    onChange={(event) => {
+                      setPrinterError('')
+                      setPrinterMessage('')
+                      setDeviceSettings((prev) => ({
+                        ...prev,
+                        receiptPrinter: {
+                          ...prev.receiptPrinter,
+                          autoCut: event.target.checked,
+                        },
+                      }))
+                    }}
+                  />
+                </label>
+
+                <label className="owner-printer-toggle">
+                  <span>
+                    <strong>Open Cash Drawer (RJ11)</strong>
+                    <small>Send RJ11 pulse on receipt print (RawBT ESC/POS).</small>
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={deviceSettings.receiptPrinter.openCashDrawer}
+                    onChange={(event) => {
+                      setPrinterError('')
+                      setPrinterMessage('')
+                      setDeviceSettings((prev) => ({
+                        ...prev,
+                        receiptPrinter: {
+                          ...prev.receiptPrinter,
+                          openCashDrawer: event.target.checked,
+                        },
+                      }))
+                    }}
+                  />
+                </label>
+              </div>
+
+              {(() => {
+                const sampleLayout = buildThermalReceiptLines({
+                  bill: createSampleTestBill(),
+                  shopName: user.shop_name,
+                  receiptSettings: savedReceipt ?? null,
+                  deviceSettings,
+                })
+                return (
+                  <div className="owner-printer-preview-wrap">
+                    <span className="owner-receipt-sublabel">
+                      Live {deviceSettings.receiptPrinter.paperWidth} monochrome preview ({sampleLayout.width} cols)
+                    </span>
+                    <div
+                      className={`owner-printer-paper ${deviceSettings.receiptPrinter.paperWidth === '58mm' ? 'is-58mm' : 'is-80mm'}`}
+                      aria-label="Thermal receipt monochrome preview"
+                    >
+                      <div className="owner-printer-paper-shop">{sampleLayout.headerShopLines.join('\n')}</div>
+                      {sampleLayout.headerAddressLines.map((line, i) => (
+                        <div key={`addr-${i}`} className="owner-printer-paper-center">{line}</div>
+                      ))}
+                      {sampleLayout.headerPhoneLine && (
+                        <div className="owner-printer-paper-center">{sampleLayout.headerPhoneLine}</div>
+                      )}
+                      <div className="owner-printer-paper-div">{'-'.repeat(sampleLayout.width)}</div>
+                      <div>{sampleLayout.metaLines[0]}</div>
+                      <div>{sampleLayout.metaLines[1]}</div>
+                      <div className="owner-printer-paper-div">{'-'.repeat(sampleLayout.width)}</div>
+                      {sampleLayout.itemBlocks[0]?.lines.slice(0, 1).map((item, i) => (
+                        <div key={`item-${i}`}>
+                          {item.nameLines.map((l, li) => <div key={li}>{l}</div>)}
+                          <div>{item.detailLine}</div>
+                        </div>
+                      ))}
+                      <div className="owner-printer-paper-div">{'-'.repeat(sampleLayout.width)}</div>
+                      {sampleLayout.totalLines.filter((l) => l.bold).map((line, i) => (
+                        <div key={`tot-${i}`} className="owner-printer-paper-bold">{line.text}</div>
+                      ))}
+                      <div className="owner-printer-paper-div">{'-'.repeat(sampleLayout.width)}</div>
+                      <div style={{ textAlign: sampleLayout.footerAlign }}>
+                        {sampleLayout.footerLines.slice(0, 3).map((segs, i) => (
+                          <div key={`ft-${i}`}>
+                            {segs.map((seg, si) => (
+                              <span key={si} style={{ fontWeight: seg.bold ? 700 : 400 }}>{seg.text}</span>
+                            ))}
+                          </div>
+                        ))}
+                      </div>
+                      {deviceSettings.receiptPrinter.printBillBarcode && sampleLayout.barcodeValue && (
+                        <div className="owner-printer-paper-barcode">
+                          <svg
+                            viewBox={`0 0 ${SAMPLE_BARCODE_TOTAL_WIDTH} 28`}
+                            preserveAspectRatio="none"
+                            shapeRendering="crispEdges"
+                            aria-hidden="true"
+                          >
+                            {SAMPLE_BARCODE_BARS.map((bar, idx) => (
+                              <rect key={idx} x={bar.x} y={0} width={bar.width} height={28} fill="#000000" />
+                            ))}
+                          </svg>
+                          <span>{sampleLayout.barcodeValue}</span>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )
+              })()}
+            </div>
+
+            {/* Subsection 2: Barcode Label Printer Defaults (Ready for Step 11) */}
+            <div className="owner-printer-panel">
+              <div className="owner-printer-subhead">
+                <h3>Barcode Label Printer Defaults</h3>
+                <span>Saved now • ready for Step 11</span>
+              </div>
+
+              <div className="owner-printer-fields">
+                <div className="owner-printer-row-2">
+                  <label className="owner-printer-field">
+                    <span>Print Mode</span>
+                    <select
+                      className="owner-printer-select"
+                      value={deviceSettings.labelPrinter.engine}
+                      onChange={(event) => {
+                        setPrinterError('')
+                        setPrinterMessage('')
+                        setDeviceSettings((prev) => ({
+                          ...prev,
+                          labelPrinter: {
+                            ...prev.labelPrinter,
+                            engine: event.target.value as LabelPrinterEngine,
+                          },
+                        }))
+                      }}
+                    >
+                      <option value="rawbt_tspl">Android Tablet — RawBT TSPL</option>
+                      <option value="browser_print">Windows PC — Browser Print</option>
+                    </select>
+                  </label>
+
+                  <label className="owner-printer-field">
+                    <span>Roll Columns</span>
+                    <select
+                      className="owner-printer-select"
+                      value={String(deviceSettings.labelPrinter.columns)}
+                      onChange={(event) => {
+                        setPrinterError('')
+                        setPrinterMessage('')
+                        const cols: LabelRollColumns = event.target.value === '2' ? 2 : 1
+                        setDeviceSettings((prev) => ({
+                          ...prev,
+                          labelPrinter: {
+                            ...prev.labelPrinter,
+                            columns: cols,
+                            preset: 'custom',
+                          },
+                        }))
+                      }}
+                    >
+                      <option value="1">1-Up (1 Column)</option>
+                      <option value="2">2-Up (2 Columns)</option>
+                    </select>
+                  </label>
+                </div>
+
+                <label className="owner-printer-field">
+                  <span>Roll Size Preset</span>
+                  <select
+                    className="owner-printer-select"
+                    value={deviceSettings.labelPrinter.preset}
+                    onChange={(event) => updateLabelPreset(event.target.value as LabelRollPreset)}
+                  >
+                    <option value="50x30">50×30mm</option>
+                    <option value="50x25">50×25mm</option>
+                    <option value="40x30">40×30mm</option>
+                    <option value="38x25_2up">38×25mm (2-Up)</option>
+                    <option value="30x20">30×20mm</option>
+                    <option value="custom">Custom</option>
+                  </select>
+                </label>
+
+                <div className="owner-printer-row-2">
+                  <label className="owner-printer-field">
+                    <span>Label Width (mm)</span>
+                    <input
+                      type="number"
+                      step="0.5"
+                      min={15}
+                      max={110}
+                      className="owner-receipt-input"
+                      value={deviceSettings.labelPrinter.labelWidthMm}
+                      onChange={(event) => {
+                        const val = Number(event.target.value)
+                        setPrinterError('')
+                        setPrinterMessage('')
+                        setDeviceSettings((prev) => ({
+                          ...prev,
+                          labelPrinter: {
+                            ...prev.labelPrinter,
+                            preset: 'custom',
+                            labelWidthMm: Number.isFinite(val) ? val : prev.labelPrinter.labelWidthMm,
+                          },
+                        }))
+                      }}
+                    />
+                  </label>
+
+                  <label className="owner-printer-field">
+                    <span>Label Height (mm)</span>
+                    <input
+                      type="number"
+                      step="0.5"
+                      min={10}
+                      max={150}
+                      className="owner-receipt-input"
+                      value={deviceSettings.labelPrinter.labelHeightMm}
+                      onChange={(event) => {
+                        const val = Number(event.target.value)
+                        setPrinterError('')
+                        setPrinterMessage('')
+                        setDeviceSettings((prev) => ({
+                          ...prev,
+                          labelPrinter: {
+                            ...prev.labelPrinter,
+                            preset: 'custom',
+                            labelHeightMm: Number.isFinite(val) ? val : prev.labelPrinter.labelHeightMm,
+                          },
+                        }))
+                      }}
+                    />
+                  </label>
+                </div>
+
+                <div className="owner-printer-row-2">
+                  <label className="owner-printer-field">
+                    <span>Row Gap (mm)</span>
+                    <input
+                      type="number"
+                      step="0.5"
+                      min={0}
+                      max={15}
+                      className="owner-receipt-input"
+                      value={deviceSettings.labelPrinter.gapMm}
+                      onChange={(event) => {
+                        const val = Number(event.target.value)
+                        setPrinterError('')
+                        setPrinterMessage('')
+                        setDeviceSettings((prev) => ({
+                          ...prev,
+                          labelPrinter: {
+                            ...prev.labelPrinter,
+                            preset: 'custom',
+                            gapMm: Number.isFinite(val) ? val : prev.labelPrinter.gapMm,
+                          },
+                        }))
+                      }}
+                    />
+                  </label>
+
+                  <label className="owner-printer-field">
+                    <span>Column Gap (mm)</span>
+                    <input
+                      type="number"
+                      step="0.5"
+                      min={0}
+                      max={15}
+                      className="owner-receipt-input"
+                      value={deviceSettings.labelPrinter.columnGapMm}
+                      onChange={(event) => {
+                        const val = Number(event.target.value)
+                        setPrinterError('')
+                        setPrinterMessage('')
+                        setDeviceSettings((prev) => ({
+                          ...prev,
+                          labelPrinter: {
+                            ...prev.labelPrinter,
+                            preset: 'custom',
+                            columnGapMm: Number.isFinite(val) ? val : prev.labelPrinter.columnGapMm,
+                          },
+                        }))
+                      }}
+                    />
+                  </label>
+                </div>
+
+                <div className="owner-printer-row-3">
+                  <label className="owner-printer-field">
+                    <span>Print Darkness</span>
+                    <select
+                      className="owner-printer-select"
+                      value={deviceSettings.labelPrinter.darkness}
+                      onChange={(event) => {
+                        setPrinterError('')
+                        setPrinterMessage('')
+                        setDeviceSettings((prev) => ({
+                          ...prev,
+                          labelPrinter: {
+                            ...prev.labelPrinter,
+                            darkness: event.target.value as LabelDarkness,
+                          },
+                        }))
+                      }}
+                    >
+                      <option value="low">Low</option>
+                      <option value="medium">Medium</option>
+                      <option value="high">High</option>
+                    </select>
+                  </label>
+
+                  <label className="owner-printer-field">
+                    <span>X Offset (mm)</span>
+                    <input
+                      type="number"
+                      step="0.5"
+                      min={-5}
+                      max={5}
+                      className="owner-receipt-input"
+                      value={deviceSettings.labelPrinter.offsetXMm}
+                      onChange={(event) => {
+                        const val = Number(event.target.value)
+                        setPrinterError('')
+                        setPrinterMessage('')
+                        setDeviceSettings((prev) => ({
+                          ...prev,
+                          labelPrinter: {
+                            ...prev.labelPrinter,
+                            offsetXMm: Number.isFinite(val) ? val : prev.labelPrinter.offsetXMm,
+                          },
+                        }))
+                      }}
+                    />
+                  </label>
+
+                  <label className="owner-printer-field">
+                    <span>Y Offset (mm)</span>
+                    <input
+                      type="number"
+                      step="0.5"
+                      min={-5}
+                      max={5}
+                      className="owner-receipt-input"
+                      value={deviceSettings.labelPrinter.offsetYMm}
+                      onChange={(event) => {
+                        const val = Number(event.target.value)
+                        setPrinterError('')
+                        setPrinterMessage('')
+                        setDeviceSettings((prev) => ({
+                          ...prev,
+                          labelPrinter: {
+                            ...prev.labelPrinter,
+                            offsetYMm: Number.isFinite(val) ? val : prev.labelPrinter.offsetYMm,
+                          },
+                        }))
+                      }}
+                    />
+                  </label>
+                </div>
+              </div>
+
+              <div className="owner-printer-toggles">
+                <label className="owner-printer-toggle">
+                  <span>
+                    <strong>Show Shop Name</strong>
+                    <small>Display shop header on top of each barcode sticker.</small>
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={deviceSettings.labelPrinter.showShopName}
+                    onChange={(event) => {
+                      setPrinterError('')
+                      setPrinterMessage('')
+                      setDeviceSettings((prev) => ({
+                        ...prev,
+                        labelPrinter: {
+                          ...prev.labelPrinter,
+                          showShopName: event.target.checked,
+                        },
+                      }))
+                    }}
+                  />
+                </label>
+
+                <label className="owner-printer-toggle">
+                  <span>
+                    <strong>Show Selling Price</strong>
+                    <small>Display selling price underneath the item code on stickers.</small>
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={deviceSettings.labelPrinter.showPrice}
+                    onChange={(event) => {
+                      setPrinterError('')
+                      setPrinterMessage('')
+                      setDeviceSettings((prev) => ({
+                        ...prev,
+                        labelPrinter: {
+                          ...prev.labelPrinter,
+                          showPrice: event.target.checked,
+                        },
+                      }))
+                    }}
+                  />
+                </label>
+              </div>
+            </div>
+          </div>
+
+          {printerError && <p className="form-error owner-receipt-feedback" role="alert">{printerError}</p>}
+          {printerMessage && <p className="status-message owner-receipt-feedback" role="status">{printerMessage}</p>}
+
+          <div className="owner-receipt-actions">
+            <button type="submit" className="owner-receipt-save-btn">
+              Save Device Settings
+            </button>
+            <button
+              type="button"
+              className="owner-receipt-reset-btn owner-printer-test-btn"
+              onClick={handleTestPrintReceipt}
+            >
+              Test Print Receipt
             </button>
           </div>
         </form>

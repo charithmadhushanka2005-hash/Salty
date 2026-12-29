@@ -1,15 +1,19 @@
 import { useState } from 'react'
-import type { Bill, ReceiptAlign } from '../types'
+import type { Bill, ReceiptAlign, ReceiptSettings } from '../types'
 import { parseFooterLines } from '../utils/billFooterFormat'
+import { loadDevicePrinterSettings } from '../utils/printerSettings'
+import { printThermalBill } from '../utils/thermalBillPrint'
 
 interface BillReceiptProps {
   bill: Bill
+  shopId?: number
   shopName?: string
   brandLogoDataUrl: string | null
   ownerName: string
   shopPhoneNumber: string
   billFooterText?: string | null
   billFooterAlign?: ReceiptAlign
+  receiptSettings?: ReceiptSettings | null
   title: string
   description: string
   onClose: () => void
@@ -25,20 +29,52 @@ function formatMoney(value: number) {
 
 export default function BillReceipt({
   bill,
+  shopId,
   shopName,
   brandLogoDataUrl,
   ownerName,
   shopPhoneNumber,
   billFooterText,
   billFooterAlign = 'center',
+  receiptSettings,
   title,
   description,
   onClose,
 }: BillReceiptProps) {
   const [pdfError, setPdfError] = useState('')
   const receiptBrand = shopName?.trim() || 'SALTY'
-  const footerLines = parseFooterLines(billFooterText)
-  const resolvedAlign: ReceiptAlign = billFooterAlign === 'left' ? 'left' : 'center'
+  const effectiveFooterText = billFooterText ?? receiptSettings?.effective_bill_footer_text ?? null
+  const footerLines = parseFooterLines(effectiveFooterText)
+  const resolvedAlign: ReceiptAlign = (billFooterAlign ?? receiptSettings?.bill_footer_align) === 'left' ? 'left' : 'center'
+
+  async function handlePrintThermalBill() {
+    try {
+      const deviceSettings = loadDevicePrinterSettings(shopId ?? 0)
+      const effectiveSettings: ReceiptSettings | null = receiptSettings ?? (
+        effectiveFooterText
+          ? {
+            bill_footer_text: effectiveFooterText,
+            effective_bill_footer_text: effectiveFooterText,
+            bill_footer_align: resolvedAlign,
+            barcode_label_note: '',
+            effective_barcode_label_note: '',
+            barcode_label_note_bold: false,
+            barcode_label_note_uppercase: false,
+            default_bill_footer_text: 'Thank you for shopping with us!',
+          }
+          : null
+      )
+      await printThermalBill({
+        bill,
+        shopName: receiptBrand,
+        receiptSettings: effectiveSettings,
+        deviceSettings,
+      })
+      setPdfError('')
+    } catch (error) {
+      setPdfError(error instanceof Error ? error.message : 'Could not print the thermal bill.')
+    }
+  }
 
   async function downloadReceipt() {
     try {
@@ -172,6 +208,9 @@ export default function BillReceipt({
         </div>
         <div className="receipt-actions">
           <button type="button" className="button button-secondary" onClick={onClose}>Done</button>
+          <button type="button" className="button button-secondary button-print-bill" onClick={handlePrintThermalBill}>
+            Print Bill
+          </button>
           <button type="button" className="button button-primary" onClick={downloadReceipt}>
             Download Bill PDF
           </button>

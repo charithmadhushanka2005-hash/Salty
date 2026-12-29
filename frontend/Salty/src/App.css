@@ -11539,3 +11539,328 @@ select:focus {
     transition: none;
   }
 }
+
+/* Step 10: Per-Device Hardware & Printer Settings + Thermal Bill Actions */
+.owner-printer-card {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.owner-printer-header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.owner-printer-device-pill {
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  padding: 0 12px;
+  border: 1px solid rgba(255, 176, 0, 0.4);
+  border-radius: 999px;
+  background: rgba(255, 176, 0, 0.12);
+  color: #FFB000;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.owner-printer-form {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.owner-printer-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.owner-printer-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px;
+  border: 1px solid #3B3F4A;
+  border-radius: 12px;
+  background: #0A0A0C;
+}
+
+.owner-printer-subhead {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 6px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid #3B3F4A;
+}
+
+.owner-printer-subhead h3 {
+  margin: 0;
+  color: #F2F5F8;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.owner-printer-subhead span {
+  color: #9CA3AF;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.owner-printer-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.owner-printer-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.owner-printer-field > span {
+  color: #CBD3DF;
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.owner-printer-row-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.owner-printer-row-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.owner-printer-textarea {
+  min-height: 68px;
+  resize: vertical;
+}
+
+.owner-printer-select {
+  width: 100%;
+  min-height: 44px;
+  padding: 0 12px;
+  border: 1px solid #3B3F4A;
+  border-radius: 9px;
+  background: #1E1F25;
+  color: #F2F5F8;
+  font: inherit;
+  font-size: 13px;
+  outline: none;
+  transition: border-color 130ms ease;
+}
+
+.owner-printer-select:focus {
+  border-color: #FFB000;
+}
+
+.owner-printer-toggles {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.owner-printer-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 52px;
+  padding: 10px 12px;
+  border: 1px solid #3B3F4A;
+  border-radius: 10px;
+  background: #1E1F25;
+  cursor: pointer;
+}
+
+.owner-printer-toggle > span {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.owner-printer-toggle strong {
+  color: #F2F5F8;
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
+.owner-printer-toggle small {
+  color: #9CA3AF;
+  font-size: 11px;
+  line-height: 1.3;
+}
+
+.owner-printer-toggle input[type="checkbox"] {
+  width: 22px;
+  height: 22px;
+  flex: 0 0 auto;
+  accent-color: #FFB000;
+  cursor: pointer;
+}
+
+.owner-printer-preview-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 14px;
+  border: 1px dashed #3B3F4A;
+  border-radius: 10px;
+  background: #1E1F25;
+}
+
+.owner-printer-paper {
+  width: 100%;
+  padding: 12px 10px;
+  border: 1px solid #000000;
+  border-radius: 4px;
+  background: #FFFFFF;
+  color: #000000;
+  font-family: "Courier New", Courier, monospace;
+  font-size: 10.5px;
+  line-height: 1.28;
+  overflow: hidden;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.owner-printer-paper.is-80mm {
+  max-width: 310px;
+}
+
+.owner-printer-paper.is-58mm {
+  max-width: 220px;
+  font-size: 9.5px;
+}
+
+.owner-printer-paper-shop {
+  text-align: center;
+  font-size: 13px;
+  font-weight: 800;
+  line-height: 1.15;
+  margin-bottom: 3px;
+}
+
+.owner-printer-paper-center {
+  text-align: center;
+}
+
+.owner-printer-paper-div {
+  white-space: pre;
+  overflow: hidden;
+  margin: 3px 0;
+}
+
+.owner-printer-paper-bold {
+  font-weight: 800;
+}
+
+.owner-printer-paper-barcode {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  margin-top: 8px;
+}
+
+.owner-printer-paper-barcode svg {
+  width: 78%;
+  height: 28px;
+  display: block;
+}
+
+.owner-printer-paper-barcode span {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+
+.owner-printer-test-btn {
+  border-color: #FFB000;
+  color: #FFB000;
+}
+
+.owner-printer-test-btn:hover:not(:disabled) {
+  background: rgba(255, 176, 0, 0.14);
+}
+
+.completed-action-print {
+  border: 1px solid var(--color-accent) !important;
+  background: rgba(255, 176, 0, 0.14) !important;
+  color: var(--color-accent) !important;
+}
+
+.completed-action-print:hover {
+  background: rgba(255, 176, 0, 0.24) !important;
+}
+
+.dashboard-bill-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.print-warning-toast {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 0 12px;
+  padding: 10px 14px;
+  border: 1px solid rgba(255, 176, 0, 0.48);
+  border-radius: 10px;
+  background: rgba(255, 176, 0, 0.12);
+  color: #FFB000;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.print-warning-dismiss {
+  min-width: 32px;
+  min-height: 32px;
+  border: 1px solid rgba(255, 176, 0, 0.45);
+  border-radius: 6px;
+  background: transparent;
+  color: #FFB000;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+@media (max-width: 960px) {
+  .owner-printer-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 600px) {
+  .owner-printer-row-2,
+  .owner-printer-row-3 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .owner-printer-select {
+    transition: none;
+  }
+}
