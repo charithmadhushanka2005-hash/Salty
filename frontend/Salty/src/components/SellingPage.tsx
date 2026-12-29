@@ -15,7 +15,9 @@ import { openSmsBill, openWhatsAppBill } from '../utils/billMessaging'
 import { normalizeItemCode } from '../utils/itemCode'
 import { hasFeature } from '../utils/planAccess'
 import { loadDevicePrinterSettings } from '../utils/printerSettings'
+import { playScanErrorBuzz, playScanSuccessBeep } from '../utils/scanSound'
 import { printThermalBill } from '../utils/thermalBillPrint'
+import { normalizeScannedCode, useBarcodeScanner } from '../utils/useBarcodeScanner'
 import type { UpgradePromptContext } from './UpgradeModal'
 
 interface SellingPageProps {
@@ -194,6 +196,7 @@ export default function SellingPage({
   const [submitError, setSubmitError] = useState('')
   const [reportError, setReportError] = useState('')
   const [printWarning, setPrintWarning] = useState('')
+  const [scanToast, setScanToast] = useState<{ tone: 'success' | 'error' | 'warn'; text: string } | null>(null)
   const [savingBill, setSavingBill] = useState(false)
   const [todayKey, setTodayKey] = useState(() => api.getSriLankaDateKey())
   const [selectedDate, setSelectedDate] = useState(() => api.getSriLankaDateKey())
@@ -561,16 +564,41 @@ export default function SellingPage({
     return item.quantity + (returnedQtyByCode.get(code) ?? 0) - alreadyInNewCart
   }
 
-  async function handleLookupOriginalBill() {
+  const showScanToast = useCallback((tone: 'success' | 'error' | 'warn', text: string) => {
+    setScanToast({ tone, text })
+  }, [])
+
+  useEffect(() => {
+    if (!scanToast) return
+    const timer = window.setTimeout(() => setScanToast(null), 4000)
+    return () => window.clearTimeout(timer)
+  }, [scanToast])
+
+  async function lookupBillByDigits(rawDigits: string, fromScan = false) {
     if (!returnsExchangeAllowed) {
-      openReturnsUpgrade()
+      if (fromScan) {
+        playScanErrorBuzz()
+        showScanToast('warn', 'Returns & Exchange requires the Medium Scale plan.')
+      } else {
+        openReturnsUpgrade()
+      }
       return
     }
-    if (isReadOnly) return
-    const digits = billIdDigits.replace(/\D/g, '')
+    if (isReadOnly) {
+      if (fromScan) {
+        playScanErrorBuzz()
+        showScanToast('warn', 'Read-only mode — renew your plan to process returns.')
+      }
+      return
+    }
+    const digits = rawDigits.replace(/\D/g, '')
     if (!digits) {
       setExchangeLookupError('Enter the numeric bill ID (e.g., 1005 or 10001).')
       setExchangeLookup(null)
+      if (fromScan) {
+        playScanErrorBuzz()
+        showScanToast('error', 'Bill barcode not recognized.')
+      }
       return
     }
     setLookingUpBill(true)
@@ -579,6 +607,7 @@ export default function SellingPage({
     setExchangeSubmitError('')
     try {
       const result = await api.lookupBillForReturn(digits)
+      setBillIdDigits(digits)
       setExchangeLookup(result)
       setReturnCart([])
       setExchangeNewCart([])
@@ -588,52 +617,75 @@ export default function SellingPage({
       setNewQtyInput('1')
       setNewPriceInput('')
       setExchangeCustomerPhone(result.customer_phone ?? '')
+      if (fromScan) {
+        playScanSuccessBeep()
+        showScanToast('success', `Loaded ${result.bill_number} for Return / Exchange`)
+      }
     } catch (error) {
       setExchangeLookup(null)
       setReturnCart([])
-      setExchangeLookupError(error instanceof Error ? error.message : 'Could not find that bill.')
+      const msg = error instanceof Error ? error.message : 'Bill not found in 10-day history.'
+      setExchangeLookupError(msg)
+      if (fromScan) {
+        playScanErrorBuzz()
+        showScanToast('error', `Bill BILL-${digits} not found in 10-day history`)
+      }
     } finally {
       setLookingUpBill(false)
     }
   }
 
-  function handleAddReturnItem() {
+  async function handleLookupOriginalBill() {
+    await lookupBillByDigits(billIdDigits, false)
+  }
+
+  function addReturnCodeToCart(rawCode: string, qtyToAdd: number, fromScan = false): boolean {
     if (!exchangeLookup) {
       setReturnItemError('Find an eligible original bill first.')
-      return
+      if (fromScan) {
+        playScanErrorBuzz()
+        showScanToast('error', 'Scan the bill barcode first to start a return')
+      }
+      return false
     }
-    const normCode = normalizeItemCode(returnCodeInput)
+    const normCode = normalizeItemCode(rawCode)
     if (!normCode) {
       setReturnItemError('Enter an item code from the original bill.')
-      return
+      return false
     }
-    const qty = Number(returnQtyInput)
-    if (!Number.isInteger(qty) || qty < 1) {
+    if (!Number.isInteger(qtyToAdd) || qtyToAdd < 1) {
       setReturnItemError('Enter a whole quantity of at least 1.')
-      return
+      return false
     }
 
     const matchingLines = exchangeLookup.items.filter(
       (item) => normalizeItemCode(item.item_code) === normCode,
     )
     if (matchingLines.length === 0) {
-      setReturnItemError(`Item ${normCode} is not on ${exchangeLookup.bill_number}.`)
-      return
+      const msg = `Item ${normCode.toUpperCase()} is not on ${exchangeLookup.bill_number}.`
+      setReturnItemError(msg)
+      if (fromScan) {
+        playScanErrorBuzz()
+        showScanToast('error', msg)
+      }
+      return false
     }
     const totalRemaining = matchingLines.reduce(
       (sum, item) => sum + item.remaining_returnable_qty,
       0,
     )
     const alreadyAdded = returnedQtyByCode.get(normCode) ?? 0
-    if (alreadyAdded + qty > totalRemaining) {
-      setReturnItemError(
-        `Cannot return ${alreadyAdded + qty} of ${normCode}. Remaining returnable: ${totalRemaining}.`,
-      )
-      return
+    if (alreadyAdded + qtyToAdd > totalRemaining) {
+      const msg = `Max returnable quantity reached for ${normCode.toUpperCase()} (${totalRemaining} allowed).`
+      setReturnItemError(msg)
+      if (fromScan) {
+        playScanErrorBuzz()
+        showScanToast('error', msg)
+      }
+      return false
     }
 
-    // Allocate across matching lookup lines (preserving original sold unit prices)
-    let remainingToAdd = qty
+    let remainingToAdd = qtyToAdd
     let alreadyConsumed = alreadyAdded
     const nextRows: ReturnCartRow[] = []
     for (const line of matchingLines) {
@@ -678,7 +730,99 @@ export default function SellingPage({
     setReturnQtyInput('1')
     setReturnItemError('')
     setExchangeSubmitError('')
+    if (fromScan) {
+      playScanSuccessBeep()
+      showScanToast('success', `Return added: ${normCode.toUpperCase()} — ${nextRows[0]?.itemName ?? ''}`)
+    }
+    return true
   }
+
+  function handleAddReturnItem() {
+    addReturnCodeToCart(returnCodeInput, Number(returnQtyInput), false)
+  }
+
+  function handleHardwareScan(rawScanned: string) {
+    const code = normalizeScannedCode(rawScanned)
+    if (!code) return
+    const billBarcodeMatch = /^(?:BILL-|#)(\d+)$/i.exec(code)
+
+    // Return / Exchange modal open: route bill barcode or return item code.
+    if (exchangeLookup !== null) {
+      if (billBarcodeMatch) {
+        void lookupBillByDigits(billBarcodeMatch[1], true)
+      } else {
+        addReturnCodeToCart(code, 1, true)
+      }
+      return
+    }
+
+    // Active Selling screen: bill barcodes open 10-day return lookup; item codes add to cart.
+    if (billBarcodeMatch) {
+      void lookupBillByDigits(billBarcodeMatch[1], true)
+      return
+    }
+
+    if (isReadOnly) {
+      playScanErrorBuzz()
+      showScanToast('warn', 'Read-only mode — renew your plan to add items.')
+      return
+    }
+
+    const normCode = normalizeItemCode(code)
+    const item = stockByCode.get(normCode)
+    if (!item) {
+      playScanErrorBuzz()
+      showScanToast('error', `Item "${code}" not found`)
+      return
+    }
+
+    const available = getAvailableQuantity(item)
+    const existingQty = rows
+      .filter((r) => normalizeItemCode(r.itemCode) === normCode)
+      .reduce((sum, r) => {
+        const q = Number(r.quantity)
+        return sum + (Number.isInteger(q) && q > 0 ? q : 0)
+      }, 0)
+
+    if (item.quantity <= 0 || existingQty + 1 > available) {
+      playScanErrorBuzz()
+      showScanToast(
+        'error',
+        item.quantity <= 0
+          ? `"${item.code.toUpperCase()}" is out of stock`
+          : `Stock limit reached for "${item.code.toUpperCase()}"`,
+      )
+      return
+    }
+
+    setRows((current) => {
+      const existingIdx = current.findIndex(
+        (r) => normalizeItemCode(r.itemCode) === normCode,
+      )
+      if (existingIdx >= 0) {
+        return current.map((r, idx) => {
+          if (idx !== existingIdx) return r
+          const q = Number(r.quantity)
+          const nextQty = (Number.isInteger(q) && q > 0 ? q : 0) + 1
+          return { ...r, quantity: String(nextQty) }
+        })
+      }
+      const emptyIdx = current.findIndex((r) => !r.itemCode.trim())
+      if (emptyIdx >= 0) {
+        return current.map((r, idx) => (
+          idx === emptyIdx ? { ...r, itemCode: item.code, quantity: '1' } : r
+        ))
+      }
+      return [...current, { ...createRow(defaultWorkerId), itemCode: item.code, quantity: '1' }]
+    })
+    playScanSuccessBeep()
+    showScanToast('success', `Added ${item.code.toUpperCase()} — ${item.name}`)
+  }
+
+  useBarcodeScanner({
+    enabled: !completedBill && !receipt,
+    onScan: handleHardwareScan,
+  })
 
   function handleAddExchangeNewItem() {
     const normCode = normalizeItemCode(newCodeInput)
@@ -1028,10 +1172,31 @@ export default function SellingPage({
                 <div className="section-icon icon-orange">
                   <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h12l3 5-3 2-2-2v13H8V8L6 10 3 8zM9 3c0 2 1.3 3.5 3 3.5S15 5 15 3" /></svg>
                 </div>
-                <div><h2>Items in this sale</h2><p>Add products by typing their item code</p></div>
+                <div><h2>Items in this sale</h2><p>Add products by typing or scanning their item code</p></div>
               </div>
-              <span className="line-count">{rows.length} {rows.length === 1 ? 'line' : 'lines'}</span>
+              <div className="sale-items-badges">
+                {exchangeLookup === null && !completedBill && !receipt && (
+                  <span className="scanner-ready-pill" title="Bluetooth / USB HID scanner active">
+                    <i className="scanner-ready-dot" aria-hidden="true" />
+                    Scanner Ready
+                  </span>
+                )}
+                <span className="line-count">{rows.length} {rows.length === 1 ? 'line' : 'lines'}</span>
+              </div>
             </div>
+            {scanToast && exchangeLookup === null && (
+              <div className={`scan-toast is-${scanToast.tone}`} role="status" aria-live="polite">
+                <span>{scanToast.text}</span>
+                <button
+                  type="button"
+                  className="scan-toast-dismiss"
+                  aria-label="Dismiss scan message"
+                  onClick={() => setScanToast(null)}
+                >
+                  ×
+                </button>
+              </div>
+            )}
             <div className="selling-item-card-list">
               {rows.map((row) => {
                 const item = getStockItem(row.itemCode)
@@ -1056,6 +1221,24 @@ export default function SellingPage({
                             updateRow(row.id, 'itemCode', itemCode)
                             if (normalizeItemCode(itemCode) !== normalizeItemCode(row.itemCode)) {
                               updateRow(row.id, 'quantity', '1')
+                            }
+                          }}
+                          onKeyDown={(event) => {
+                            if (event.key !== 'Enter') return
+                            event.preventDefault()
+                            const scanned = normalizeScannedCode(row.itemCode)
+                            if (!scanned) return
+                            const matched = stockByCode.get(normalizeItemCode(scanned))
+                            if (!matched) {
+                              playScanErrorBuzz()
+                              showScanToast('error', `Item "${scanned}" not found`)
+                            } else if (getAvailableQuantity(matched) <= 0) {
+                              playScanErrorBuzz()
+                              showScanToast('error', `"${matched.code.toUpperCase()}" is out of stock`)
+                            } else {
+                              updateRow(row.id, 'itemCode', matched.code)
+                              playScanSuccessBeep()
+                              showScanToast('success', `Selected ${matched.code.toUpperCase()} — ${matched.name}`)
                             }
                           }}
                           placeholder="e.g. sh001"
@@ -1525,6 +1708,10 @@ export default function SellingPage({
                 <div className="exchange-modal-title-row">
                   <h2 id="exchange-modal-title">Return / Exchange</h2>
                   <span className="exchange-modal-bill-badge">{exchangeLookup.bill_number}</span>
+                  <span className="scanner-ready-pill" title="Scan a bill barcode or return item code">
+                    <i className="scanner-ready-dot" aria-hidden="true" />
+                    Scanner Ready (Scan Bill or Item)
+                  </span>
                   <span className="exchange-modal-eligible-badge">
                     {exchangeLookup.days_ago === 0 ? 'Today' : `${exchangeLookup.days_ago} days ago`} (Eligible)
                   </span>
@@ -1560,6 +1747,19 @@ export default function SellingPage({
             </header>
 
             <div className="exchange-modal-body">
+              {scanToast && (
+                <div className={`scan-toast is-${scanToast.tone}`} role="status" aria-live="polite">
+                  <span>{scanToast.text}</span>
+                  <button
+                    type="button"
+                    className="scan-toast-dismiss"
+                    aria-label="Dismiss scan message"
+                    onClick={() => setScanToast(null)}
+                  >
+                    ×
+                  </button>
+                </div>
+              )}
               {/* Step 1: Original Bill Items */}
               <div className="exchange-modal-section">
                 <h3 className="exchange-modal-section-title">1. Items on {exchangeLookup.bill_number}</h3>

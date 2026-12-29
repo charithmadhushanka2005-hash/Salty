@@ -1,15 +1,21 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import type { Category, ShopCategory, ShopSubscription, StockItem } from '../types'
+import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react'
+import type { Category, ReceiptSettings, ShopCategory, ShopSubscription, StockItem } from '../types'
 import * as api from '../api'
+import type { BarcodeLabelItem } from '../utils/barcodeLabelPrint'
 import { compareItemCodes, getNextItemCode, normalizeItemCode } from '../utils/itemCode'
 import { extractItemCodePrefix, getCategoryLimitStatus, hasFeature } from '../utils/planAccess'
+import type { BarcodeModalTarget } from './BarcodePrintModal'
 import type { UpgradePromptContext } from './UpgradeModal'
 
+const BarcodePrintModal = lazy(() => import('./BarcodePrintModal'))
+
 interface StockQuantityPageProps {
+  shopId: number
   shopName: string
   brandLogoDataUrl: string | null
   ownerName: string
   shopPhoneNumber: string
+  receiptSettings?: ReceiptSettings | null
   items: StockItem[]
   categories: ShopCategory[]
   subscription?: ShopSubscription | null
@@ -41,10 +47,12 @@ function stockLevelInfo(quantity: number): { tone: 'healthy' | 'low' | 'out'; la
 }
 
 export default function StockQuantityPage({
+  shopId,
   shopName,
   brandLogoDataUrl,
   ownerName,
   shopPhoneNumber,
+  receiptSettings,
   items,
   categories,
   subscription = null,
@@ -92,6 +100,36 @@ export default function StockQuantityPage({
   const [deleteShowPassword, setDeleteShowPassword] = useState(false)
   const [deleteError, setDeleteError] = useState('')
   const [submittingDelete, setSubmittingDelete] = useState(false)
+
+  // Barcode printing modal & batch queue (lazy-loaded)
+  const [barcodeModalOpen, setBarcodeModalOpen] = useState(false)
+  const [barcodeModalTab, setBarcodeModalTab] = useState<'single' | 'queue'>('single')
+  const [barcodeTarget, setBarcodeTarget] = useState<BarcodeModalTarget | null>(null)
+  const [printQueue, setPrintQueue] = useState<BarcodeLabelItem[]>([])
+  const [postRestockPrompt, setPostRestockPrompt] = useState<BarcodeModalTarget | null>(null)
+
+  const totalQueuedLabels = useMemo(
+    () => printQueue.reduce((sum, entry) => sum + Math.max(0, Math.floor(entry.quantity)), 0),
+    [printQueue],
+  )
+
+  function openBarcodeForItem(item: StockItem, initialQty = 1) {
+    setBarcodeTarget({
+      itemId: Number(item.id),
+      code: item.code,
+      name: item.name,
+      stockQty: item.quantity,
+      initialQty,
+    })
+    setBarcodeModalTab('single')
+    setBarcodeModalOpen(true)
+  }
+
+  function openBarcodeQueue() {
+    setBarcodeTarget(null)
+    setBarcodeModalTab('queue')
+    setBarcodeModalOpen(true)
+  }
 
   const availableCategories = useMemo(
     () => [...new Set([
@@ -359,6 +397,17 @@ export default function StockQuantityPage({
       setCategory('')
       setFormError('')
       setSuccessBanner(`Added ${created.name} (${created.code}) with ${created.quantity} units.`)
+      setPostRestockPrompt(
+        created.quantity > 0
+          ? {
+            itemId: Number(created.id),
+            code: created.code,
+            name: created.name,
+            stockQty: created.quantity,
+            initialQty: created.quantity,
+          }
+          : null,
+      )
     } catch (error) {
       if (error instanceof api.ApiError && error.code === 'LIMIT_STOCK_CATEGORY') {
         onOpenUpgrade({
@@ -428,6 +477,15 @@ export default function StockQuantityPage({
       setSuccessBanner(
         `Updated ${updated.name} (${updated.code}) — Buying price: ${formatMoney(updated.buyingPrice)}, Stock: ${updated.quantity} units.`,
       )
+      if (parsedAddQty > 0) {
+        setPostRestockPrompt({
+          itemId: Number(updated.id),
+          code: updated.code,
+          name: updated.name,
+          stockQty: updated.quantity,
+          initialQty: parsedAddQty,
+        })
+      }
       setEditingItem(null)
       setEditStep('form')
       setEditSudoPassword('')
@@ -492,27 +550,57 @@ export default function StockQuantityPage({
             </span>
           )}
         </div>
-        <button
-          type="button"
-          className={`button button-backup ${!pdfFullSuiteAllowed ? 'sub-locked-btn' : ''}`}
-          onClick={downloadStockPdf}
-        >
-          {!pdfFullSuiteAllowed && <span className="sub-lock-tag" aria-hidden="true">🔒 Medium</span>}
-          Download Stock PDF
-        </button>
+        <div className="stock-heading-actions">
+          <button
+            type="button"
+            className={`button barcode-queue-pill ${printQueue.length > 0 ? 'has-items' : ''}`}
+            onClick={openBarcodeQueue}
+          >
+            {printQueue.length > 0
+              ? `Print Queue (${printQueue.length} ${printQueue.length === 1 ? 'item' : 'items'} • ${totalQueuedLabels} ${totalQueuedLabels === 1 ? 'label' : 'labels'})`
+              : 'Print Queue'}
+          </button>
+          <button
+            type="button"
+            className={`button button-backup ${!pdfFullSuiteAllowed ? 'sub-locked-btn' : ''}`}
+            onClick={downloadStockPdf}
+          >
+            {!pdfFullSuiteAllowed && <span className="sub-lock-tag" aria-hidden="true">🔒 Medium</span>}
+            Download Stock PDF
+          </button>
+        </div>
       </div>
       {pdfError && <p className="form-error" role="alert">{pdfError}</p>}
       {successBanner && (
         <div className="stock-success-banner" role="status">
           <span>{successBanner}</span>
-          <button
-            type="button"
-            className="stock-banner-dismiss"
-            aria-label="Dismiss message"
-            onClick={() => setSuccessBanner('')}
-          >
-            ×
-          </button>
+          <div className="stock-banner-actions">
+            {postRestockPrompt && (postRestockPrompt.initialQty ?? 0) > 0 && (
+              <button
+                type="button"
+                className="stock-banner-print-btn"
+                onClick={() => {
+                  setBarcodeTarget(postRestockPrompt)
+                  setBarcodeModalTab('single')
+                  setBarcodeModalOpen(true)
+                  setPostRestockPrompt(null)
+                }}
+              >
+                Print {postRestockPrompt.initialQty} {postRestockPrompt.initialQty === 1 ? 'Label' : 'Labels'} Now?
+              </button>
+            )}
+            <button
+              type="button"
+              className="stock-banner-dismiss"
+              aria-label="Dismiss message"
+              onClick={() => {
+                setSuccessBanner('')
+                setPostRestockPrompt(null)
+              }}
+            >
+              ×
+            </button>
+          </div>
         </div>
       )}
 
@@ -688,6 +776,14 @@ export default function StockQuantityPage({
                     </td>
                     <td className="align-right">
                       <div className="stock-row-actions">
+                        <button
+                          type="button"
+                          className="stock-action-btn is-barcode"
+                          aria-label={`Print barcode for ${item.name} (${item.code})`}
+                          onClick={() => openBarcodeForItem(item, 1)}
+                        >
+                          Print Barcode
+                        </button>
                         <button
                           type="button"
                           className="stock-action-btn is-edit"
@@ -1093,6 +1189,21 @@ export default function StockQuantityPage({
             </form>
           </section>
         </div>
+      )}
+
+      {barcodeModalOpen && (
+        <Suspense fallback={null}>
+          <BarcodePrintModal
+            shopId={shopId}
+            shopName={shopName}
+            receiptSettings={receiptSettings}
+            target={barcodeTarget}
+            initialTab={barcodeModalTab}
+            queue={printQueue}
+            onQueueChange={setPrintQueue}
+            onClose={() => setBarcodeModalOpen(false)}
+          />
+        </Suspense>
       )}
     </div>
   )

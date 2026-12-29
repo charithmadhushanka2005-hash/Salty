@@ -1,13 +1,14 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react'
 import AuthPage from './components/AuthPage'
 import DashboardPage from './components/DashboardPage'
 import HostPortalPage from './components/HostPortalPage'
-import OwnerPage from './components/OwnerPage'
 import SellingPage from './components/SellingPage'
 import StockQuantityPage from './components/StockQuantityPage'
 import UpgradeModal, { type UpgradePromptContext } from './components/UpgradeModal'
 import WorkersPage from './components/WorkersPage'
 import YearlyReportBanner from './components/YearlyReportBanner'
+
+const OwnerPage = lazy(() => import('./components/OwnerPage'))
 import { SUPPORT_CONTACT } from './constants/contact'
 import type {
   AuthResponse,
@@ -634,13 +635,15 @@ function App() {
                   />
                 )}
                 {page === 'Owner' && isOwner && (
-                  <OwnerPage
-                    user={currentUser}
-                    isReadOnly={isExpired}
-                    onLogoChange={handleLogoChanged}
-                    onReceiptSettingsChange={handleReceiptSettingsChanged}
-                    onOpenUpgrade={openUpgradeModal}
-                  />
+                  <Suspense fallback={<div className="page-content app-loading"><p role="status">Loading Owner settings...</p></div>}>
+                    <OwnerPage
+                      user={currentUser}
+                      isReadOnly={isExpired}
+                      onLogoChange={handleLogoChanged}
+                      onReceiptSettingsChange={handleReceiptSettingsChanged}
+                      onOpenUpgrade={openUpgradeModal}
+                    />
+                  </Suspense>
                 )}
                 {page === 'Selling Page' && (
                   <SellingPage
@@ -665,10 +668,12 @@ function App() {
                 {page === 'Stock Quantity' && (
                   <StockQuantityPage
                     key={currentUser.id}
+                    shopId={currentUser.id}
                     shopName={currentUser.shop_name}
                     brandLogoDataUrl={currentUser.brand_logo_data_url ?? null}
                     ownerName={currentUser.owner_name}
                     shopPhoneNumber={currentUser.phone_number}
+                    receiptSettings={currentUser.receipt_settings ?? null}
                     items={stock}
                     categories={categories}
                     subscription={subscription}
