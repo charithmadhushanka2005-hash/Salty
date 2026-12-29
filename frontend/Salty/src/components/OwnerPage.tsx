@@ -19,6 +19,7 @@ import {
   MAX_RECEIPT_HEADER_ADDRESS_LENGTH,
   MAX_RECEIPT_HEADER_PHONE_LENGTH,
   loadDevicePrinterSettings,
+  resetDevicePrinterSettings,
   saveDevicePrinterSettings,
   type DevicePrinterSettings,
   type LabelDarkness,
@@ -269,6 +270,12 @@ export default function OwnerPage({
           : 'Could not save printer settings on this device.',
       )
     }
+  }
+
+  function handleResetDeviceSettings() {
+    setPrinterError('')
+    setDeviceSettings(resetDevicePrinterSettings(user.id))
+    setPrinterMessage('Device printer settings reset to defaults.')
   }
 
   async function handleTestPrintReceipt() {
@@ -1534,6 +1541,13 @@ export default function OwnerPage({
               onClick={handleTestPrintReceipt}
             >
               Test Print Receipt
+            </button>
+            <button
+              type="button"
+              className="owner-receipt-reset-btn"
+              onClick={handleResetDeviceSettings}
+            >
+              Reset Defaults
             </button>
           </div>
         </form>

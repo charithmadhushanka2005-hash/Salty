@@ -846,18 +846,21 @@ async function printViaBrowserIframe(options: ThermalBillPrintOptions): Promise<
   const win = iframe.contentWindow
   win.addEventListener('afterprint', cleanup, { once: true })
 
-  window.setTimeout(() => {
-    try {
-      win.focus()
-      win.print()
-    } catch {
-      cleanup()
-      throw new Error('Could not trigger browser print.')
-    } finally {
-      // Fallback cleanup for browsers that do not reliably fire afterprint on iframes.
-      window.setTimeout(cleanup, 60_000)
-    }
-  }, 120)
+  return new Promise<void>((resolve, reject) => {
+    window.setTimeout(() => {
+      try {
+        win.focus()
+        win.print()
+        resolve()
+      } catch {
+        cleanup()
+        reject(new Error('Could not trigger browser print.'))
+      } finally {
+        // Fallback cleanup for browsers that do not reliably fire afterprint on iframes.
+        window.setTimeout(cleanup, 60_000)
+      }
+    }, 120)
+  })
 }
 
 export function createSampleTestBill(): PrintableThermalBill {

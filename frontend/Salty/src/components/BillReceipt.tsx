@@ -6,7 +6,7 @@ import { printThermalBill } from '../utils/thermalBillPrint'
 
 interface BillReceiptProps {
   bill: Bill
-  shopId?: number
+  shopId: number
   shopName?: string
   brandLogoDataUrl: string | null
   ownerName: string
@@ -49,7 +49,7 @@ export default function BillReceipt({
 
   async function handlePrintThermalBill() {
     try {
-      const deviceSettings = loadDevicePrinterSettings(shopId ?? 0)
+      const deviceSettings = loadDevicePrinterSettings(shopId)
       const effectiveSettings: ReceiptSettings | null = receiptSettings ?? (
         effectiveFooterText
           ? {
