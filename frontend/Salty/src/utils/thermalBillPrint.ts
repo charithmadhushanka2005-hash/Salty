@@ -123,6 +123,41 @@ export function wrapPlainText(text: string, maxWidth: number): string[] {
   return lines
 }
 
+function formatItemPricingLine(
+  unitPrice: number,
+  quantity: number,
+  lineTotal: number,
+  width: number,
+  options?: { negative?: boolean; multiplySymbol?: string },
+): { escPosLines: string[]; displayText: string; fitsSingleLine: boolean } {
+  const negPrefix = options?.negative ? '-' : ''
+  const unitStr = formatAmount(unitPrice)
+  const totalStr = `${negPrefix}${formatAmount(lineTotal)}`
+  const qtyStr = String(quantity)
+  const asciiCore = `${unitStr} x ${qtyStr} = ${totalStr}`
+  const displaySym = options?.multiplySymbol ?? '×'
+  const displayCore = `${unitStr} ${displaySym} ${qtyStr} = ${totalStr}`
+
+  if (asciiCore.length + 2 <= width) {
+    return {
+      escPosLines: [`  ${asciiCore}`],
+      displayText: displayCore,
+      fitsSingleLine: true,
+    }
+  }
+  if (asciiCore.length <= width) {
+    return {
+      escPosLines: [asciiCore],
+      displayText: displayCore,
+      fitsSingleLine: true,
+    }
+  }
+  return {
+    escPosLines: [`${unitStr} x ${qtyStr}`, `= ${totalStr}`],
+    displayText: displayCore,
+    fitsSingleLine: false,
+  }
+}
 function formatTwoColumnLine(left: string, right: string, width: number): string {
   const cleanLeft = toAsciiSafe(left)
   const cleanRight = toAsciiSafe(right)
@@ -246,10 +281,23 @@ export interface ThermalReceiptLinesSnapshot {
   metaLines: string[]
   itemBlocks: Array<{
     heading?: string
-    lines: Array<{ nameLines: string[]; detailLine: string }>
+    lines: Array<{
+      nameLines: string[]
+      detailLine: string
+      detailLines: string[]
+      detailDisplayLine: string
+      detailFitsSingleLine: boolean
+    }>
     subtotalLine?: string
+    subtotalLabel?: string
+    subtotalValue?: string
   }>
-  totalLines: Array<{ text: string; bold: boolean }>
+  totalLines: Array<{
+    text: string
+    bold: boolean
+    label?: string
+    value?: string
+  }>
   footerAlign: ReceiptAlign
   footerLines: StyledAsciiSegment[][]
   barcodeValue: string | null
@@ -305,16 +353,20 @@ export function buildThermalReceiptLines(options: ThermalBillPrintOptions): Ther
       lines: returnedItems.map((item) => {
         const code = toAsciiSafe(item.item_code).toUpperCase()
         const nameText = code ? `${item.item_name} (${code})` : item.item_name
+        const pricing = formatItemPricingLine(item.unit_price, item.quantity, item.line_total, width, {
+          negative: true,
+        })
         return {
           nameLines: wrapPlainText(nameText, width),
-          detailLine: formatTwoColumnLine(
-            `  ${item.quantity} x ${formatAmount(item.unit_price)}`,
-            `-${formatAmount(item.line_total)}`,
-            width,
-          ),
+          detailLine: pricing.escPosLines[0] ?? '',
+          detailLines: pricing.escPosLines,
+          detailDisplayLine: pricing.displayText,
+          detailFitsSingleLine: pricing.fitsSingleLine,
         }
       }),
       subtotalLine: formatTwoColumnLine('Return Credit', `-${formatAmount(returnCredit)}`, width),
+      subtotalLabel: 'Return Credit',
+      subtotalValue: `-${formatAmount(returnCredit)}`,
     })
 
     itemBlocks.push({
@@ -322,35 +374,45 @@ export function buildThermalReceiptLines(options: ThermalBillPrintOptions): Ther
       lines: bill.items.map((item) => {
         const code = toAsciiSafe(item.code).toUpperCase()
         const nameText = code ? `${item.name} (${code})` : item.name
+        const pricing = formatItemPricingLine(item.sellingPrice, item.quantity, item.rowTotal, width)
         return {
           nameLines: wrapPlainText(nameText, width),
-          detailLine: formatTwoColumnLine(
-            `  ${item.quantity} x ${formatAmount(item.sellingPrice)}`,
-            formatAmount(item.rowTotal),
-            width,
-          ),
+          detailLine: pricing.escPosLines[0] ?? '',
+          detailLines: pricing.escPosLines,
+          detailDisplayLine: pricing.displayText,
+          detailFitsSingleLine: pricing.fitsSingleLine,
         }
       }),
       subtotalLine: formatTwoColumnLine('New Items Total', formatAmount(newItemsTotal), width),
+      subtotalLabel: 'New Items Total',
+      subtotalValue: formatAmount(newItemsTotal),
     })
   } else {
     itemBlocks.push({
       lines: bill.items.map((item) => {
         const code = toAsciiSafe(item.code).toUpperCase()
         const nameText = code ? `${item.name} (${code})` : item.name
+        const pricing = formatItemPricingLine(item.sellingPrice, item.quantity, item.rowTotal, width)
         return {
           nameLines: wrapPlainText(nameText, width),
-          detailLine: formatTwoColumnLine(
-            `  ${item.quantity} x ${formatAmount(item.sellingPrice)}`,
-            formatAmount(item.rowTotal),
-            width,
-          ),
+          detailLine: pricing.escPosLines[0] ?? '',
+          detailLines: pricing.escPosLines,
+          detailDisplayLine: pricing.displayText,
+          detailFitsSingleLine: pricing.fitsSingleLine,
         }
       }),
     })
   }
 
-  const totalLines: Array<{ text: string; bold: boolean }> = []
+  const totalLines: ThermalReceiptLinesSnapshot['totalLines'] = []
+  const pushTwoColTotal = (label: string, value: string, bold = false) => {
+    totalLines.push({
+      text: formatTwoColumnLine(label, value, width),
+      bold,
+      label,
+      value,
+    })
+  }
   const discountAmount = typeof bill.discountAmount === 'number' && Number.isFinite(bill.discountAmount)
     ? Math.max(0, bill.discountAmount)
     : 0
@@ -359,19 +421,10 @@ export function buildThermalReceiptLines(options: ThermalBillPrintOptions): Ther
     const returnCredit = bill.return_credit_amount ?? 0
     const newItemsTotal = bill.new_items_total ?? bill.grandTotal
     const unusedCredit = Math.max(0, returnCredit - newItemsTotal)
-    totalLines.push({
-      text: formatTwoColumnLine('Subtotal', formatAmount(newItemsTotal), width),
-      bold: false,
-    })
-    totalLines.push({
-      text: formatTwoColumnLine('Return Credit', `-${formatAmount(returnCredit)}`, width),
-      bold: false,
-    })
+    pushTwoColTotal('Subtotal', formatAmount(newItemsTotal))
+    pushTwoColTotal('Return Credit', `-${formatAmount(returnCredit)}`)
     if (discountAmount > 0) {
-      totalLines.push({
-        text: formatTwoColumnLine('Discount', `-${formatAmount(discountAmount)}`, width),
-        bold: false,
-      })
+      pushTwoColTotal('Discount', `-${formatAmount(discountAmount)}`)
     }
     if (unusedCredit > 0) {
       for (const line of wrapPlainText(
@@ -381,46 +434,25 @@ export function buildThermalReceiptLines(options: ThermalBillPrintOptions): Ther
         totalLines.push({ text: line, bold: false })
       }
     }
-    totalLines.push({
-      text: formatTwoColumnLine('EXTRA PAID (LKR)', formatAmount(bill.grandTotal), width),
-      bold: true,
-    })
+    pushTwoColTotal('EXTRA PAID (LKR)', formatAmount(bill.grandTotal), true)
   } else {
     const subtotal = bill.grandTotal + discountAmount
-    totalLines.push({
-      text: formatTwoColumnLine('Subtotal', formatAmount(subtotal), width),
-      bold: false,
-    })
+    pushTwoColTotal('Subtotal', formatAmount(subtotal))
     if (discountAmount > 0) {
-      totalLines.push({
-        text: formatTwoColumnLine('Discount', `-${formatAmount(discountAmount)}`, width),
-        bold: false,
-      })
+      pushTwoColTotal('Discount', `-${formatAmount(discountAmount)}`)
     }
-    totalLines.push({
-      text: formatTwoColumnLine('TOTAL (LKR)', formatAmount(bill.grandTotal), width),
-      bold: true,
-    })
+    pushTwoColTotal('TOTAL (LKR)', formatAmount(bill.grandTotal), true)
   }
 
-  totalLines.push({
-    text: formatTwoColumnLine('Payment', getPaymentLabel(bill), width),
-    bold: false,
-  })
+  pushTwoColTotal('Payment', getPaymentLabel(bill))
 
   if (typeof bill.paidAmount === 'number' && Number.isFinite(bill.paidAmount) && bill.paidAmount > 0) {
-    totalLines.push({
-      text: formatTwoColumnLine('Paid', formatAmount(bill.paidAmount), width),
-      bold: false,
-    })
+    pushTwoColTotal('Paid', formatAmount(bill.paidAmount))
     const balance =
       typeof bill.balanceAmount === 'number' && Number.isFinite(bill.balanceAmount)
         ? bill.balanceAmount
         : Math.max(0, bill.paidAmount - bill.grandTotal)
-    totalLines.push({
-      text: formatTwoColumnLine('Balance', formatAmount(balance), width),
-      bold: false,
-    })
+    pushTwoColTotal('Balance', formatAmount(balance))
   }
 
   const effectiveFooter = receiptSettings?.effective_bill_footer_text?.trim() || DEFAULT_BILL_FOOTER_TEXT
@@ -444,7 +476,7 @@ export function buildThermalReceiptLines(options: ThermalBillPrintOptions): Ther
     ...itemBlocks.flatMap((block, idx) => [
       ...(idx > 0 ? [divider] : []),
       ...(block.heading ? [block.heading] : []),
-      ...block.lines.flatMap((entry) => [...entry.nameLines, entry.detailLine]),
+      ...block.lines.flatMap((entry) => [...entry.nameLines, ...entry.detailLines]),
       ...(block.subtotalLine ? [block.subtotalLine] : []),
     ]),
     divider,
@@ -537,7 +569,9 @@ export function buildThermalEscPosBytes(options: ThermalBillPrintOptions): Uint8
       for (const nameLine of item.nameLines) {
         pushLine(nameLine)
       }
-      pushLine(item.detailLine)
+      for (const detailLine of item.detailLines) {
+        pushLine(detailLine)
+      }
     }
     if (block.subtotalLine) {
       setBold(true)
@@ -712,21 +746,25 @@ async function printViaBrowserIframe(options: ThermalBillPrintOptions): Promise<
         .map(
           (item) =>
             `${item.nameLines.map((l) => `<div class="r-pre">${escapeHtml(l)}</div>`).join('')}` +
-            `<div class="r-pre">${escapeHtml(item.detailLine)}</div>`,
+            `<div class="r-item-pricing${item.detailFitsSingleLine ? ' is-nowrap' : ''}">${escapeHtml(item.detailDisplayLine)}</div>`,
         )
         .join('')
-      const subtotal = block.subtotalLine
-        ? `<div class="r-bold r-pre">${escapeHtml(block.subtotalLine)}</div>`
-        : ''
+      const subtotal = block.subtotalLabel && block.subtotalValue !== undefined
+        ? `<div class="r-total-row r-bold"><span class="r-lbl">${escapeHtml(block.subtotalLabel)}</span><span class="r-val">${escapeHtml(block.subtotalValue)}</span></div>`
+        : block.subtotalLine
+          ? `<div class="r-bold r-pre">${escapeHtml(block.subtotalLine)}</div>`
+          : ''
       return `${sep}${heading}${rows}${subtotal}`
     })
     .join('')
 
   const totalsHtml = layout.totalLines
-    .map(
-      (line) =>
-        `<div class="r-pre${line.bold ? ' r-bold' : ''}">${escapeHtml(line.text)}</div>`,
-    )
+    .map((line) => {
+      if (line.label !== undefined && line.value !== undefined) {
+        return `<div class="r-total-row${line.bold ? ' r-bold' : ''}"><span class="r-lbl">${escapeHtml(line.label)}</span><span class="r-val">${escapeHtml(line.value)}</span></div>`
+      }
+      return `<div class="r-pre${line.bold ? ' r-bold' : ''}">${escapeHtml(line.text)}</div>`
+    })
     .join('')
 
   const html = `<!DOCTYPE html>
@@ -778,6 +816,31 @@ async function printViaBrowserIframe(options: ThermalBillPrintOptions): Promise<
     .r-pre {
       white-space: pre-wrap;
       word-break: break-word;
+    }
+    .r-item-pricing {
+      padding-left: 2ch;
+      white-space: normal;
+      word-break: break-word;
+    }
+    .r-item-pricing.is-nowrap {
+      white-space: nowrap;
+      overflow: hidden;
+    }
+    .r-total-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 8px;
+      white-space: nowrap;
+    }
+    .r-total-row .r-lbl {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .r-total-row .r-val {
+      flex: 0 0 auto;
+      text-align: right;
     }
     .r-bold {
       font-weight: 700;

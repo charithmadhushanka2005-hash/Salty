@@ -1192,13 +1192,27 @@ export default function OwnerPage({
                       {sampleLayout.itemBlocks[0]?.lines.slice(0, 1).map((item, i) => (
                         <div key={`item-${i}`}>
                           {item.nameLines.map((l, li) => <div key={li}>{l}</div>)}
-                          <div>{item.detailLine}</div>
+                          <div className="owner-printer-paper-pricing">{item.detailDisplayLine}</div>
                         </div>
                       ))}
                       <div className="owner-printer-paper-div">{'-'.repeat(sampleLayout.width)}</div>
-                      {sampleLayout.totalLines.filter((l) => l.bold).map((line, i) => (
-                        <div key={`tot-${i}`} className="owner-printer-paper-bold">{line.text}</div>
-                      ))}
+                      {sampleLayout.totalLines
+                        .filter((l) => l.label === 'Subtotal' || l.label === 'Discount' || l.bold)
+                        .map((line, i) => (
+                          line.label !== undefined && line.value !== undefined ? (
+                            <div
+                              key={`tot-${i}`}
+                              className={`owner-printer-paper-row${line.bold ? ' owner-printer-paper-bold' : ''}`}
+                            >
+                              <span>{line.label}</span>
+                              <span>{line.value}</span>
+                            </div>
+                          ) : (
+                            <div key={`tot-${i}`} className={line.bold ? 'owner-printer-paper-bold' : undefined}>
+                              {line.text}
+                            </div>
+                          )
+                        ))}
                       <div className="owner-printer-paper-div">{'-'.repeat(sampleLayout.width)}</div>
                       <div style={{ textAlign: sampleLayout.footerAlign }}>
                         {sampleLayout.footerLines.slice(0, 3).map((segs, i) => (

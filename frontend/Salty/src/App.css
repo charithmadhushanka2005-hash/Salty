@@ -11804,6 +11804,32 @@ select:focus {
   font-weight: 800;
 }
 
+.owner-printer-paper-pricing {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: clip;
+  text-align: left;
+}
+
+.owner-printer-paper-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.owner-printer-paper-row > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.owner-printer-paper-row > span:last-child {
+  flex: 0 0 auto;
+  text-align: right;
+}
+
 .owner-printer-paper-barcode {
   display: flex;
   flex-direction: column;
