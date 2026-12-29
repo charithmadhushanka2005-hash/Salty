@@ -34,6 +34,7 @@ interface SellingPageProps {
   bills: Bill[]
   subscription?: ShopSubscription | null
   isReadOnly?: boolean
+  isUpgradeModalOpen?: boolean
   onOpenUpgrade: (prompt: UpgradePromptContext) => void
   onRefresh: () => Promise<void>
 }
@@ -170,6 +171,7 @@ export default function SellingPage({
   bills,
   subscription = null,
   isReadOnly = false,
+  isUpgradeModalOpen = false,
   onOpenUpgrade,
   onRefresh,
 }: SellingPageProps) {
@@ -820,7 +822,7 @@ export default function SellingPage({
   }
 
   useBarcodeScanner({
-    enabled: !completedBill && !receipt,
+    enabled: !completedBill && !receipt && !isUpgradeModalOpen && !savingBill && !savingExchange && !lookingUpBill,
     onScan: handleHardwareScan,
   })
 
@@ -1225,6 +1227,12 @@ export default function SellingPage({
                           }}
                           onKeyDown={(event) => {
                             if (event.key !== 'Enter') return
+                            if (isReadOnly) {
+                              event.preventDefault()
+                              playScanErrorBuzz()
+                              showScanToast('warn', 'Read-only mode — renew your plan to add items.')
+                              return
+                            }
                             event.preventDefault()
                             const scanned = normalizeScannedCode(row.itemCode)
                             if (!scanned) return

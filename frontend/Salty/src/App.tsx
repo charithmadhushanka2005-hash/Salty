@@ -661,6 +661,7 @@ function App() {
                     bills={bills}
                     subscription={subscription}
                     isReadOnly={isExpired}
+                    isUpgradeModalOpen={upgradePrompt !== null}
                     onOpenUpgrade={openUpgradeModal}
                     onRefresh={refreshData}
                   />
