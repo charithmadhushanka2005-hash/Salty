@@ -49,7 +49,9 @@ class CategoryResponse(BaseModel):
 class StockUpdate(BaseModel):
     name: Optional[str] = Field(default=None, min_length=1, max_length=200)
     buying_price: Optional[float] = Field(default=None, allow_inf_nan=False)
+    added_quantity: Optional[int] = Field(default=None, ge=0)
     add_quantity: Optional[int] = Field(default=None)
+    quantity: Optional[int] = Field(default=None, ge=0)
 
 
 class RestockRequest(BaseModel):
@@ -66,6 +68,8 @@ class StockResponse(BaseModel):
     buying_price: float
     quantity: int
     created_at: datetime
+    batch_action: Optional[str] = None
+    source_item_code: Optional[str] = None
 
 class WorkerCreate(BaseModel):
     name: str = Field(min_length=1, max_length=120)

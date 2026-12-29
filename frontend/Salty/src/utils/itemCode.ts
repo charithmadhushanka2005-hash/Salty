@@ -1,19 +1,76 @@
+export interface ParsedItemCode {
+  prefix: string
+  numberStr: string
+  numberInt: number
+  baseCode: string
+  suffix: string
+}
+
+const ITEM_CODE_PATTERN = /^([a-zA-Z]+)(\d+)([a-zA-Z]*)$/
+
 export function normalizeItemCode(code: string | null | undefined): string {
   return (code ?? '').trim().toLowerCase()
 }
 
+export function parseItemCode(code: string | null | undefined): ParsedItemCode | null {
+  const normalized = normalizeItemCode(code)
+  const match = ITEM_CODE_PATTERN.exec(normalized)
+  if (!match) return null
+  const prefix = match[1]
+  const numberStr = match[2]
+  const suffix = match[3]
+  return {
+    prefix,
+    numberStr,
+    numberInt: Number(numberStr),
+    baseCode: `${prefix}${numberStr}`,
+    suffix,
+  }
+}
+
 export function parseItemCodeParts(
   code: string | null | undefined,
-): { prefix: string; numericSuffix: number | null; normalized: string } {
+): { prefix: string; numericSuffix: number | null; suffix: string; normalized: string } {
   const normalized = normalizeItemCode(code)
-  const match = /^([a-z]+)(\d+)$/.exec(normalized)
-  if (!match) {
-    return { prefix: normalized, numericSuffix: null, normalized }
+  const parsed = parseItemCode(normalized)
+  if (!parsed) {
+    return { prefix: normalized, numericSuffix: null, suffix: '', normalized }
   }
   return {
-    prefix: match[1],
-    numericSuffix: Number(match[2]),
+    prefix: parsed.prefix,
+    numericSuffix: parsed.numberInt,
+    suffix: parsed.suffix,
     normalized,
+  }
+}
+
+function bijectiveBase26Suffix(index: number): string {
+  let n = index + 1
+  let result = ''
+  while (n > 0) {
+    const rem = (n - 1) % 26
+    result = String.fromCharCode(97 + rem) + result
+    n = Math.floor((n - 1) / 26)
+  }
+  return result
+}
+
+export function getNextBatchCode(
+  baseCode: string | null | undefined,
+  existingCodes: ReadonlyArray<string | null | undefined>,
+): string {
+  const parsed = parseItemCode(baseCode)
+  const canonicalBase = parsed ? parsed.baseCode : normalizeItemCode(baseCode)
+  const taken = new Set<string>()
+  for (const raw of existingCodes) {
+    const norm = normalizeItemCode(raw)
+    if (norm) taken.add(norm)
+  }
+  let idx = 0
+  while (true) {
+    const candidate = `${canonicalBase}${bijectiveBase26Suffix(idx)}`
+    if (!taken.has(candidate)) return candidate
+    idx += 1
   }
 }
 
@@ -30,31 +87,43 @@ export function getNextItemCode(
   const targetPrefix = prefix.trim().toLowerCase()
   let highest = 0
   for (const raw of codes) {
-    const parts = parseItemCodeParts(raw)
-    if (parts.prefix === targetPrefix && parts.numericSuffix !== null) {
-      if (parts.numericSuffix > highest) highest = parts.numericSuffix
+    const parsed = parseItemCode(raw)
+    if (parsed && parsed.prefix === targetPrefix) {
+      if (parsed.numberInt > highest) highest = parsed.numberInt
     }
   }
   return formatItemCode(targetPrefix, highest + 1)
+}
+
+export function compareItemCodesNaturally(
+  first: string | null | undefined,
+  second: string | null | undefined,
+): number {
+  const a = parseItemCode(first)
+  const b = parseItemCode(second)
+  if (a && b) {
+    if (a.prefix !== b.prefix) {
+      return a.prefix.localeCompare(b.prefix)
+    }
+    if (a.numberInt !== b.numberInt) {
+      return a.numberInt - b.numberInt
+    }
+    if (a.suffix.length !== b.suffix.length) {
+      return a.suffix.length - b.suffix.length
+    }
+    return a.suffix.localeCompare(b.suffix)
+  }
+  if (a && !b) return -1
+  if (!a && b) return 1
+  return normalizeItemCode(first).localeCompare(normalizeItemCode(second), undefined, {
+    numeric: true,
+    sensitivity: 'base',
+  })
 }
 
 export function compareItemCodes(
   first: string | null | undefined,
   second: string | null | undefined,
 ): number {
-  const a = parseItemCodeParts(first)
-  const b = parseItemCodeParts(second)
-  if (a.prefix !== b.prefix) {
-    return a.prefix.localeCompare(b.prefix)
-  }
-  if (a.numericSuffix !== null && b.numericSuffix !== null) {
-    if (a.numericSuffix !== b.numericSuffix) {
-      return a.numericSuffix - b.numericSuffix
-    }
-    return a.normalized.localeCompare(b.normalized)
-  }
-  return a.normalized.localeCompare(b.normalized, undefined, {
-    numeric: true,
-    sensitivity: 'base',
-  })
+  return compareItemCodesNaturally(first, second)
 }

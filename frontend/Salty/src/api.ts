@@ -15,6 +15,7 @@ import type {
   ReceiptSettingsUpdatePayload,
   ReturnLookupResponse,
   ShopCategory,
+  StockBatchAction,
   StockItem,
   Worker,
   YearlyReportMeta,
@@ -367,6 +368,8 @@ interface ApiStockItem {
   category: Category
   buying_price: number
   quantity: number
+  batch_action?: StockBatchAction | null
+  source_item_code?: string | null
 }
 
 interface ApiWorker {
@@ -539,6 +542,8 @@ function mapStock(item: ApiStockItem): StockItem {
     category: item.category,
     buyingPrice: item.buying_price,
     quantity: item.quantity,
+    batchAction: item.batch_action ?? null,
+    sourceItemCode: item.source_item_code ?? null,
   }
 }
 
@@ -648,7 +653,13 @@ export async function restockItem(
 
 export async function updateStockItem(
   id: string,
-  input: { name?: string; buying_price?: number; add_quantity?: number },
+  input: {
+    name?: string
+    buying_price?: number
+    added_quantity?: number
+    add_quantity?: number
+    quantity?: number
+  },
   ownerToken?: string,
 ): Promise<StockItem> {
   return mapStock(await apiFetch<ApiStockItem>(`/stock/${id}`, {

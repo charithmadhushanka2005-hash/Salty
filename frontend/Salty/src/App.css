@@ -7881,13 +7881,39 @@ select:focus {
 }
 
 .stock-redesign .stock-action-btn {
-  min-height: 40px;
+  min-height: 44px;
   padding: 0 14px;
   border-radius: 8px;
   font-size: 13px;
   font-weight: 650;
   cursor: pointer;
   transition: background-color 130ms ease, border-color 130ms ease, color 130ms ease;
+}
+
+.stock-redesign .stock-data-table tr.is-batch-row td:first-child {
+  box-shadow: inset 3px 0 0 rgba(255, 176, 0, 0.72);
+}
+
+.stock-redesign .item-code-cell {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.stock-redesign .batch-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 176, 0, 0.42);
+  background: rgba(255, 176, 0, 0.14);
+  color: var(--color-accent);
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  white-space: nowrap;
 }
 
 .stock-redesign .stock-action-btn.is-edit {
@@ -8101,7 +8127,12 @@ select:focus {
   background: var(--color-accent-soft);
   color: var(--color-text-soft);
   font-size: 13.5px;
+  line-height: 1.45;
   font-variant-numeric: tabular-nums;
+}
+
+.stock-preview-box.is-batch-preview {
+  border-color: rgba(255, 176, 0, 0.62);
 }
 
 .stock-preview-box strong {

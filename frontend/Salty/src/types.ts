@@ -8,6 +8,12 @@ export interface ShopCategory {
   created_at: string
 }
 
+export type StockBatchAction =
+  | 'updated_in_place'
+  | 'restocked_same_price'
+  | 'restocked_existing_batch'
+  | 'created_price_batch'
+
 export interface StockItem {
   id: string
   code: string
@@ -16,6 +22,8 @@ export interface StockItem {
   quantity: number
   buyingPrice: number
   buyingPriceMissing?: boolean
+  batchAction?: StockBatchAction | null
+  sourceItemCode?: string | null
 }
 
 export interface Worker {

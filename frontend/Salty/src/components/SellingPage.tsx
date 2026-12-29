@@ -12,7 +12,7 @@ import type {
 } from '../types'
 import * as api from '../api'
 import { openSmsBill, openWhatsAppBill } from '../utils/billMessaging'
-import { normalizeItemCode } from '../utils/itemCode'
+import { compareItemCodesNaturally, normalizeItemCode } from '../utils/itemCode'
 import { hasFeature } from '../utils/planAccess'
 import { loadDevicePrinterSettings } from '../utils/printerSettings'
 import { playScanErrorBuzz, playScanSuccessBeep } from '../utils/scanSound'
@@ -232,6 +232,10 @@ export default function SellingPage({
   const [exchangeSubmitError, setExchangeSubmitError] = useState('')
   const [savingExchange, setSavingExchange] = useState(false)
 
+  const sortedStock = useMemo(
+    () => [...stock].sort((first, second) => compareItemCodesNaturally(first.code, second.code)),
+    [stock],
+  )
   const stockByCode = useMemo(
     () => new Map(stock.map((item) => [normalizeItemCode(item.code), item])),
     [stock],
@@ -1384,7 +1388,7 @@ export default function SellingPage({
               })}
             </div>
             <datalist id="stock-item-codes">
-              {stock.map((item) => (
+              {sortedStock.map((item) => (
                 <option key={item.id} value={item.code}>{item.name} — {getAvailableQuantity(item)} available</option>
               ))}
             </datalist>

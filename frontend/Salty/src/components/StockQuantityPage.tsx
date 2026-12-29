@@ -2,7 +2,13 @@ import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react
 import type { Category, ReceiptSettings, ShopCategory, ShopSubscription, StockItem } from '../types'
 import * as api from '../api'
 import type { BarcodeLabelItem } from '../utils/barcodeLabelPrint'
-import { compareItemCodes, getNextItemCode, normalizeItemCode } from '../utils/itemCode'
+import {
+  compareItemCodesNaturally,
+  getNextBatchCode,
+  getNextItemCode,
+  normalizeItemCode,
+  parseItemCode,
+} from '../utils/itemCode'
 import { extractItemCodePrefix, getCategoryLimitStatus, hasFeature } from '../utils/planAccess'
 import type { BarcodeModalTarget } from './BarcodePrintModal'
 import type { UpgradePromptContext } from './UpgradeModal'
@@ -38,6 +44,11 @@ function formatMoney(value: number) {
     currency: 'LKR',
     maximumFractionDigits: 2,
   }).format(value)
+}
+
+function roundCurrency(value: number): number {
+  const rounded = Math.round((value + Number.EPSILON) * 100) / 100
+  return Object.is(rounded, -0) ? 0 : rounded
 }
 
 function stockLevelInfo(quantity: number): { tone: 'healthy' | 'low' | 'out'; label: string | null } {
@@ -298,7 +309,7 @@ export default function StockQuantityPage({
           filterCategory === 'All categories' || item.category === filterCategory
         return matchesSearch && matchesCategory
       })
-      .sort((first, second) => compareItemCodes(first.code, second.code))
+      .sort((first, second) => compareItemCodesNaturally(first.code, second.code))
   }, [filterCategory, items, search])
 
   const pdfFullSuiteAllowed = hasFeature(subscription, 'pdf_full_suite')
@@ -469,15 +480,34 @@ export default function StockQuantityPage({
         {
           name: trimmedName,
           buying_price: parsedPrice,
-          add_quantity: parsedAddQty,
+          added_quantity: parsedAddQty,
         },
         owner_token,
       )
       await onRefresh()
-      setSuccessBanner(
-        `Updated ${updated.name} (${updated.code}) — Buying price: ${formatMoney(updated.buyingPrice)}, Stock: ${updated.quantity} units.`,
-      )
-      if (parsedAddQty > 0) {
+      if (updated.batchAction === 'created_price_batch') {
+        setSuccessBanner(
+          `Created new price batch ${updated.code} (${updated.name}) — ${updated.quantity} units @ ${formatMoney(updated.buyingPrice)}. ${updated.sourceItemCode ?? editingItem.code} stayed unchanged.`,
+        )
+      } else if (updated.batchAction === 'restocked_existing_batch') {
+        setSuccessBanner(
+          `Added ${parsedAddQty} units to existing batch ${updated.code} (${updated.name}) — now ${updated.quantity} units @ ${formatMoney(updated.buyingPrice)}. ${updated.sourceItemCode ?? editingItem.code} stayed unchanged.`,
+        )
+      } else if (updated.batchAction === 'restocked_same_price') {
+        setSuccessBanner(
+          `Restocked ${updated.name} (${updated.code}) — ${updated.quantity} units @ ${formatMoney(updated.buyingPrice)}.`,
+        )
+      } else {
+        setSuccessBanner(
+          `Updated ${updated.name} (${updated.code}) — Buying price: ${formatMoney(updated.buyingPrice)}, Stock: ${updated.quantity} units.`,
+        )
+      }
+      if (
+        parsedAddQty > 0 ||
+        updated.batchAction === 'created_price_batch' ||
+        updated.batchAction === 'restocked_existing_batch' ||
+        updated.batchAction === 'restocked_same_price'
+      ) {
         setPostRestockPrompt({
           itemId: Number(updated.id),
           code: updated.code,
@@ -492,6 +522,13 @@ export default function StockQuantityPage({
       setEditShowPassword(false)
       setEditError('')
     } catch (error) {
+      if (error instanceof api.ApiError && error.code === 'LIMIT_STOCK_CATEGORY') {
+        onOpenUpgrade({
+          title: 'Category item limit reached',
+          description: error.message,
+          requiredPlan: subscription?.plan === 'medium' ? 'large' : 'medium',
+        })
+      }
       setEditError(error instanceof Error ? error.message : 'Could not update this stock item.')
     } finally {
       setSubmittingEdit(false)
@@ -530,6 +567,68 @@ export default function StockQuantityPage({
   const editPreviewTotal = editingItem ? editingItem.quantity + validEditAddQty : 0
   const editPriceValue = Number(editPrice)
   const editLevel = editingItem ? stockLevelInfo(editingItem.quantity) : null
+
+  const editOutcome = useMemo(() => {
+    if (!editingItem) return null
+    const existingPrice = roundCurrency(editingItem.buyingPrice)
+    const hasValidPrice = Number.isFinite(editPriceValue) && editPriceValue > 0
+    const nextPrice = hasValidPrice ? roundCurrency(editPriceValue) : existingPrice
+    const priceChanged = hasValidPrice && nextPrice !== existingPrice
+
+    if (validEditAddQty === 0) {
+      if (priceChanged) {
+        return {
+          kind: 'price_correction' as const,
+          oldPrice: existingPrice,
+          newPrice: nextPrice,
+          submitLabel: 'Update Price',
+        }
+      }
+      return {
+        kind: 'same_price' as const,
+        totalQty: editingItem.quantity,
+        submitLabel: 'Done',
+      }
+    }
+
+    if (!priceChanged) {
+      return {
+        kind: 'same_price' as const,
+        totalQty: editingItem.quantity + validEditAddQty,
+        submitLabel: 'Done',
+      }
+    }
+
+    const parsedSource = parseItemCode(editingItem.code)
+    const baseCode = parsedSource ? parsedSource.baseCode : normalizeItemCode(editingItem.code)
+    const matchingSibling = items.find((candidate) => {
+      if (candidate.id === editingItem.id) return false
+      if (candidate.category.trim().toLowerCase() !== editingItem.category.trim().toLowerCase()) {
+        return false
+      }
+      const parsedCandidate = parseItemCode(candidate.code)
+      const candBase = parsedCandidate ? parsedCandidate.baseCode : normalizeItemCode(candidate.code)
+      return candBase === baseCode && roundCurrency(candidate.buyingPrice) === nextPrice
+    })
+    if (matchingSibling) {
+      return {
+        kind: 'existing_batch' as const,
+        target: matchingSibling,
+        targetNewQty: matchingSibling.quantity + validEditAddQty,
+        newPrice: nextPrice,
+        submitLabel: `Add to ${matchingSibling.code}`,
+      }
+    }
+
+    const nextCode = getNextBatchCode(baseCode, items.map((entry) => entry.code))
+    return {
+      kind: 'new_batch' as const,
+      nextCode,
+      newPrice: nextPrice,
+      addedQty: validEditAddQty,
+      submitLabel: `Create ${nextCode}`,
+    }
+  }, [editPriceValue, editingItem, items, validEditAddQty])
 
   return (
     <div className="page-content stock-redesign">
@@ -756,9 +855,18 @@ export default function StockQuantityPage({
             <tbody>
               {filteredItems.map((item) => {
                 const level = stockLevelInfo(item.quantity)
+                const parsedCode = parseItemCode(item.code)
+                const isBatchRow = Boolean(parsedCode && parsedCode.suffix.length > 0)
                 return (
-                  <tr key={item.id}>
-                    <td><span className="item-code">{item.code}</span></td>
+                  <tr key={item.id} className={isBatchRow ? 'is-batch-row' : undefined}>
+                    <td>
+                      <div className="item-code-cell">
+                        <span className="item-code">{item.code}</span>
+                        {isBatchRow && parsedCode && (
+                          <span className="batch-pill">Batch {parsedCode.suffix.toUpperCase()}</span>
+                        )}
+                      </div>
+                    </td>
                     <td><span className="category-badge stock-cat-badge">{item.category}</span></td>
                     <td>
                       <span className="item-name-cell">{item.name}</span>
@@ -1002,8 +1110,27 @@ export default function StockQuantityPage({
                   />
                 </label>
 
-                <div className="stock-preview-box">
-                  New total: <strong>{editingItem.quantity}</strong> + <strong>{validEditAddQty}</strong> = <strong>{editPreviewTotal} units</strong>
+                <div className={`stock-preview-box ${editOutcome?.kind === 'new_batch' || editOutcome?.kind === 'existing_batch' ? 'is-batch-preview' : ''}`} aria-live="polite">
+                  {editOutcome?.kind === 'price_correction' && (
+                    <>
+                      Price correction on <strong>{editingItem.code}</strong>: <strong>{formatMoney(editOutcome.oldPrice)}</strong> → <strong>{formatMoney(editOutcome.newPrice)}</strong> ({editingItem.quantity} units unchanged)
+                    </>
+                  )}
+                  {editOutcome?.kind === 'existing_batch' && (
+                    <>
+                      Matches existing batch <strong>{editOutcome.target.code}</strong> ({formatMoney(editOutcome.newPrice)}): <strong>{editOutcome.target.quantity}</strong> + <strong>{validEditAddQty}</strong> = <strong>{editOutcome.targetNewQty} units</strong> ({editingItem.code} stays at {editingItem.quantity} units)
+                    </>
+                  )}
+                  {editOutcome?.kind === 'new_batch' && (
+                    <>
+                      New price batch <strong>{editOutcome.nextCode}</strong>: <strong>{editOutcome.addedQty} units</strong> @ <strong>{formatMoney(editOutcome.newPrice)}</strong> ({editingItem.code} stays at {editingItem.quantity} units)
+                    </>
+                  )}
+                  {(!editOutcome || editOutcome.kind === 'same_price') && (
+                    <>
+                      New total: <strong>{editingItem.quantity}</strong> + <strong>{validEditAddQty}</strong> = <strong>{editPreviewTotal} units</strong>
+                    </>
+                  )}
                 </div>
 
                 {editError && <p className="stock-modal-error" role="alert">{editError}</p>}
@@ -1013,7 +1140,7 @@ export default function StockQuantityPage({
                     Cancel
                   </button>
                   <button type="submit" className="stock-modal-primary-btn">
-                    Done
+                    {editOutcome?.submitLabel ?? 'Done'}
                   </button>
                 </div>
               </form>
@@ -1021,19 +1148,45 @@ export default function StockQuantityPage({
               <form className="stock-modal-body" onSubmit={handleConfirmEdit}>
                 <div className="stock-confirm-summary">
                   <div className="stock-confirm-row">
+                    <span>Action</span>
+                    <strong>
+                      {editOutcome?.kind === 'new_batch'
+                        ? `Create new price batch ${editOutcome.nextCode}`
+                        : editOutcome?.kind === 'existing_batch'
+                          ? `Add stock to existing batch ${editOutcome.target.code}`
+                          : editOutcome?.kind === 'price_correction'
+                            ? `Price correction on ${editingItem.code}`
+                            : `Update ${editingItem.code}`}
+                    </strong>
+                  </div>
+                  <div className="stock-confirm-row">
                     <span>Item</span>
-                    <strong>{editName.trim()} ({editingItem.code})</strong>
+                    <strong>
+                      {editName.trim()} ({editOutcome?.kind === 'new_batch'
+                        ? editOutcome.nextCode
+                        : editOutcome?.kind === 'existing_batch'
+                          ? editOutcome.target.code
+                          : editingItem.code})
+                    </strong>
                   </div>
                   <div className="stock-confirm-row">
                     <span>Buying Price</span>
                     <strong>
-                      {formatMoney(editingItem.buyingPrice)} → {formatMoney(Number.isFinite(editPriceValue) ? editPriceValue : 0)}
+                      {editOutcome?.kind === 'new_batch'
+                        ? formatMoney(editOutcome.newPrice)
+                        : editOutcome?.kind === 'existing_batch'
+                          ? formatMoney(editOutcome.newPrice)
+                          : `${formatMoney(editingItem.buyingPrice)} → ${formatMoney(Number.isFinite(editPriceValue) ? editPriceValue : 0)}`}
                     </strong>
                   </div>
                   <div className="stock-confirm-row">
                     <span>Stock Quantity</span>
                     <strong>
-                      {editingItem.quantity} + {validEditAddQty} → {editPreviewTotal} units
+                      {editOutcome?.kind === 'new_batch'
+                        ? `${editOutcome.addedQty} units (${editingItem.code} stays at ${editingItem.quantity})`
+                        : editOutcome?.kind === 'existing_batch'
+                          ? `${editOutcome.target.quantity} + ${validEditAddQty} → ${editOutcome.targetNewQty} units (${editingItem.code} stays at ${editingItem.quantity})`
+                          : `${editingItem.quantity} + ${validEditAddQty} → ${editPreviewTotal} units`}
                     </strong>
                   </div>
                 </div>

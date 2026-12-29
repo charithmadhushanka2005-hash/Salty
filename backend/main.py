@@ -1047,12 +1047,52 @@ def delete_shop_as_host(
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-def item_code_sort_key(code: str) -> tuple[str, int, str]:
+ITEM_CODE_PATTERN = re.compile(r"^([a-zA-Z]+)(\d+)([a-zA-Z]*)$")
+
+
+def parse_item_code(code: str) -> Optional[dict]:
     normalized = normalize_item_code(code)
-    match = re.match(r"^([a-z]+)(\d+)$", normalized)
-    if match:
-        return (match.group(1), int(match.group(2)), normalized)
-    return (normalized, 0, normalized)
+    match = ITEM_CODE_PATTERN.match(normalized)
+    if not match:
+        return None
+    prefix, number_str, suffix = match.group(1), match.group(2), match.group(3)
+    return {
+        "prefix": prefix,
+        "number_str": number_str,
+        "number_int": int(number_str),
+        "base_code": f"{prefix}{number_str}",
+        "suffix": suffix,
+    }
+
+
+def _bijective_base26_suffix(index: int) -> str:
+    n = index + 1
+    chars: list[str] = []
+    while n > 0:
+        n, rem = divmod(n - 1, 26)
+        chars.append(chr(ord("a") + rem))
+    return "".join(reversed(chars))
+
+
+def next_batch_code(base_code: str, existing_codes) -> str:
+    parsed = parse_item_code(base_code)
+    canonical_base = parsed["base_code"] if parsed is not None else normalize_item_code(base_code)
+    taken = {normalize_item_code(code) for code in existing_codes if code}
+    idx = 0
+    while True:
+        candidate = f"{canonical_base}{_bijective_base26_suffix(idx)}"
+        if candidate not in taken:
+            return candidate
+        idx += 1
+
+
+def item_code_sort_key(code: str) -> tuple[int, str, int, int, str]:
+    parsed = parse_item_code(code)
+    if parsed is not None:
+        suffix = parsed["suffix"]
+        return (0, parsed["prefix"], parsed["number_int"], len(suffix), suffix)
+    normalized = normalize_item_code(code)
+    return (1, normalized, 0, 0, normalized)
 
 
 def next_item_code(db: Session, shop_id: int, category: str) -> str:
@@ -1067,7 +1107,6 @@ def next_item_code(db: Session, shop_id: int, category: str) -> str:
     if category_row is None:
         raise HTTPException(status_code=400, detail="Unknown stock category.")
     prefix = category_row.code_prefix.strip().lower()
-    pattern = re.compile(rf"^{re.escape(prefix)}(\d+)$", re.IGNORECASE)
     highest = 0
     codes = (
         db.query(StockItem.code)
@@ -1078,9 +1117,9 @@ def next_item_code(db: Session, shop_id: int, category: str) -> str:
         .all()
     )
     for (code,) in codes:
-        match = pattern.match(normalize_item_code(code))
-        if match:
-            highest = max(highest, int(match.group(1)))
+        parsed = parse_item_code(code)
+        if parsed is not None and parsed["prefix"] == prefix:
+            highest = max(highest, parsed["number_int"])
     next_num = highest + 1
     return normalize_item_code(f"{prefix}{next_num:03d}")
 
@@ -2443,39 +2482,153 @@ def update_stock_item(
     )
     if item is None:
         raise HTTPException(status_code=404, detail="Stock item not found.")
+
     updates = payload.model_dump(exclude_unset=True)
-    if "name" in updates and updates["name"] is not None:
-        updates["name"] = updates["name"].strip()
-        if not updates["name"]:
-            raise HTTPException(status_code=422, detail="Item name cannot be empty.")
-    elif "name" in updates and updates["name"] is None:
-        updates.pop("name")
+    if "name" in updates:
+        raw_name = updates["name"]
+        if raw_name is None:
+            submitted_name = item.name
+        else:
+            submitted_name = raw_name.strip()
+            if not submitted_name:
+                raise HTTPException(status_code=422, detail="Item name cannot be empty.")
+    else:
+        submitted_name = item.name
+
+    existing_price = round_currency(item.buying_price)
     if "buying_price" in updates and updates["buying_price"] is not None:
         if updates["buying_price"] <= 0:
             raise HTTPException(
                 status_code=400,
                 detail="Buying price must be greater than 0.",
             )
-    elif "buying_price" in updates:
-        updates.pop("buying_price")
-    add_quantity = updates.pop("add_quantity", None)
-    if add_quantity is not None:
-        if add_quantity < 0:
+        new_price = round_currency(updates["buying_price"])
+    else:
+        new_price = existing_price
+
+    added_quantity = updates.get("added_quantity")
+    legacy_add_quantity = updates.get("add_quantity")
+    has_direct_quantity = "quantity" in updates and updates["quantity"] is not None
+
+    if added_quantity is not None:
+        effective_added_qty = added_quantity
+    elif legacy_add_quantity is not None:
+        if legacy_add_quantity < 0:
             raise HTTPException(
                 status_code=400,
                 detail="Additional stock quantity cannot be negative.",
             )
-        if item.quantity + add_quantity < 0:
-            raise HTTPException(
-                status_code=400,
-                detail="Resulting stock quantity cannot be negative.",
+        effective_added_qty = legacy_add_quantity
+    else:
+        effective_added_qty = 0
+
+    # Mode 1: Price correction / name edit (no stock added)
+    if effective_added_qty == 0:
+        item.name = submitted_name
+        item.buying_price = new_price
+        if has_direct_quantity and added_quantity is None and legacy_add_quantity is None:
+            item.quantity = updates["quantity"]
+        db.commit()
+        db.refresh(item)
+        return StockResponse.model_validate(item).model_copy(
+            update={"batch_action": "updated_in_place", "source_item_code": None}
+        )
+
+    # Mode 2: Restock at same price
+    if new_price == existing_price:
+        item.name = submitted_name
+        item.buying_price = existing_price
+        item.quantity += effective_added_qty
+        db.commit()
+        db.refresh(item)
+        return StockResponse.model_validate(item).model_copy(
+            update={"batch_action": "restocked_same_price", "source_item_code": None}
+        )
+
+    # Mode 3: Restock at different price (keep source row intact)
+    source_code = normalize_item_code(item.code)
+    parsed_source = parse_item_code(source_code)
+    base_code = parsed_source["base_code"] if parsed_source is not None else source_code
+
+    candidates = (
+        db.query(StockItem)
+        .filter(
+            StockItem.shop_id == current_shop.id,
+            func.lower(StockItem.code).like(f"{base_code}%"),
+        )
+        .order_by(StockItem.id)
+        .with_for_update()
+        .all()
+    )
+    family_items = []
+    for cand in candidates:
+        parsed_cand = parse_item_code(cand.code)
+        if parsed_cand is not None and parsed_cand["base_code"] == base_code:
+            family_items.append(cand)
+
+    matching_sibling = next(
+        (
+            sib
+            for sib in family_items
+            if sib.id != item.id
+            and sib.category.strip().lower() == item.category.strip().lower()
+            and round_currency(sib.buying_price) == new_price
+        ),
+        None,
+    )
+    if matching_sibling is not None:
+        matching_sibling.quantity += effective_added_qty
+        db.commit()
+        db.refresh(matching_sibling)
+        return StockResponse.model_validate(matching_sibling).model_copy(
+            update={
+                "batch_action": "restocked_existing_batch",
+                "source_item_code": source_code,
+            }
+        )
+
+    limits = get_effective_limits(current_shop)
+    max_items_per_category = limits["max_items_per_category"]
+    if max_items_per_category is not None:
+        category_prefix = extract_item_code_prefix(item.code)
+        current_count = count_stock_items_by_prefix(db, current_shop.id, category_prefix)
+        if current_count >= max_items_per_category:
+            raise CodedHTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=(
+                    f"Category '{item.category}' ({category_prefix}) has reached the "
+                    f"limit of {max_items_per_category} items for your current plan. "
+                    "Upgrade to add more items."
+                ),
+                code="LIMIT_STOCK_CATEGORY",
             )
-        item.quantity += add_quantity
-    for key, value in updates.items():
-        setattr(item, key, value)
-    db.commit()
-    db.refresh(item)
-    return item
+
+    existing_shop_codes = [cand.code for cand in candidates]
+    next_code = next_batch_code(base_code, existing_shop_codes)
+    new_batch = StockItem(
+        shop_id=current_shop.id,
+        code=next_code,
+        category=item.category,
+        name=submitted_name or item.name,
+        buying_price=new_price,
+        quantity=effective_added_qty,
+    )
+    db.add(new_batch)
+    try:
+        db.commit()
+        db.refresh(new_batch)
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="Could not allocate a unique batch item code. Please retry.",
+        )
+    return StockResponse.model_validate(new_batch).model_copy(
+        update={
+            "batch_action": "created_price_batch",
+            "source_item_code": source_code,
+        }
+    )
 
 
 @app.delete("/api/stock/{item_id}", status_code=status.HTTP_204_NO_CONTENT)
